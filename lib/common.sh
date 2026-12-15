@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # xray-hy / common helpers. Sourced by the entrypoint, never executed directly.
 
-XHY_VERSION="${XHY_VERSION:-1.15.2}"
+XHY_VERSION="${XHY_VERSION:-2.0.0}"
 # 单文件发布时由 build.sh 写入真实构建号；仓库内运行就是 dev。
 XHY_BUILD="${XHY_BUILD:-dev}"
 
@@ -254,7 +254,7 @@ disk_free_mb() {
 # 会显示「释放 0 MB」，看起来像没删掉 —— 这正是 v1.6.2 要修掉的误导。
 file_kb() {
     local k
-    k="$(du -k "$1" 2>/dev/null | awk 'NR==1 {print $1+0; exit}')"
+    k="$(du -sk "$1" 2>/dev/null | awk 'NR==1 {print $1+0; exit}' || true)"
     [[ "$k" =~ ^[0-9]+$ ]] || k=0
     printf '%s' "$k"
 }
@@ -377,14 +377,16 @@ valid_port() {
 }
 
 port_busy() {
-    local p="$1"
+    local p="$1" flag=t
+    [[ "${2:-tcp}" == udp ]] && flag=u
+    # ss -t/-u 不带协议列，netstat 带协议列，两者本地地址都在第 4 列。
     if have_cmd ss; then
-        ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${p}$"
+        ss -H "-l${flag}n" 2>/dev/null
     elif have_cmd netstat; then
-        netstat -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${p}$"
+        netstat "-l${flag}n" 2>/dev/null
     else
         return 1
-    fi
+    fi | awk -v p="$p" '$4 ~ ("[:.]" p "$") { busy=1 } END { exit !busy }'
 }
 
 public_ip() {

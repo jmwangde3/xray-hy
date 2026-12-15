@@ -336,6 +336,7 @@ update_continue() {
 self_check() {
     printf '\n========== xray-hy 环境检查 ==========\n'
     platform_summary
+    host_summary
     printf '脚本版本 : %s (build %s)\n' "$XHY_VERSION" "$XHY_BUILD"
     printf '脚本路径 : %s\n' "$XHY_SELF"
     local _canonical="${XHY_BINDIR:-/usr/local/bin}/xhy" _layout="单文件直装"
@@ -441,11 +442,6 @@ self_check() {
         warn "未安装 ip6tables，IPv6 未受保护"
     fi
     printf '%s\n' "--------------------------------------"
-    if [[ -x "$SCANNER_BIN" ]]; then
-        printf '扫描器   : %s\n' "$SCANNER_BIN"
-    else
-        printf '扫描器   : 未安装（首次 xhy scan / add --scan 自动下载）\n'
-    fi
     target_show
     printf '节点数量 : %s\n' "$(node_count)"
     printf '配置快照 : %s 份 (xhy snapshots / xhy rollback)\n' \
@@ -474,10 +470,10 @@ preflight_check() {
     disk_kb="$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}' || true)"
     local total_kb need_mb
     total_kb="$(df -Pk / 2>/dev/null | awk 'NR==2{print $2}' || true)"
-    # 安装本身（xray 36 MB + geodata 30 MB + 包缓存）约需 90 MB 余量。
+    # 小盘阈值与 xray_install 写入前检查一致，计入解压及 geodata 暂存空间。
     # 阈值不再写死 300 MB：427 MB 的机器永远到不了那个数，结果是常年「问题」，
     # 用户学会无视预检 —— 比没有预检更糟。
-    if (( ${total_kb:-0} > 0 && ${total_kb:-0} < 1048576 )); then need_mb=90; else need_mb=300; fi
+    if (( ${total_kb:-0} > 0 && ${total_kb:-0} < 1048576 )); then need_mb=120; else need_mb=300; fi
     if (( mem_kb < 131072 )); then
         printf '  [注意] 内存 %s MB 偏小，安装时会设置 GOMEMLIMIT\n' "$((mem_kb / 1024))"
     else
@@ -524,7 +520,8 @@ preflight_check() {
     else
         printf '  [问题] GitHub 不可达，Xray / cloudflared 下载会失败\n'
     fi
-    for p in 443 8443 8080 10086; do
+    host_summary
+    for p in 443 8080 10086; do
         if port_busy "$p"; then printf '  [注意] 端口 %s 已被占用\n' "$p"; fi
     done
     if [[ -r /proc/net/if_inet6 ]]; then

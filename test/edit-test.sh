@@ -133,7 +133,7 @@ tbl="$(target_region_table)"
 chk "列出 us 及候选数 2"   'printf "%s\n" "$tbl" | grep -qx "us|US|2|1.1.1.1:443"'
 chk "列出 jp 及候选数 1"   'printf "%s\n" "$tbl" | grep -qx "jp|JP|1|2.2.2.2:443"'
 chk "注释行不进表"         '! printf "%s\n" "$tbl" | grep -q "^#"'
-chk "表按地区排序"         '[[ "$(printf "%s\n" "$tbl" | cut -d"|" -f1 | tr "\n" " ")" == "auto jp us " ]]'
+chk "表按地区排序"         '[[ "$(printf "%s\n" "$tbl" | cut -d"|" -f1 | tr "\n" " ")" == "jp us " ]]'
 
 echo "=== 地域名单 TFO：过滤 / 状态保存 / 缓存隔离 ==="
 state_del TARGET_CUSTOM; state_del TARGET_SNI; state_set TARGET_REGION us
@@ -141,7 +141,6 @@ target_validate() { return 0; }
 tfo_probe_ready() { return 0; }
 tfo_probe_blocker() { printf 'test blocker'; }
 target_tfo_detect() { [[ "$1" == "1.1.1.2" ]]; }
-scanner_cache_valid() { return 0; }
 scanner_cache_pick_valid() { printf '9.9.9.9:443 auto.example.com scan\n'; }
 picked="$(pick_target 1 2>/dev/null)" && rc=0 || rc=$?
 chk "强制 TFO 跳过不支持站" '[[ "$rc" -eq 0 && "$picked" == "1.1.1.2:443 b.us.example.com us-b" ]]'
@@ -149,7 +148,6 @@ chk "强制 TFO 不采用扫描缓存" '[[ "$picked" != *scan* ]]'
 state_set TARGET_REQUIRE_TFO 1
 picked="$(pick_target 2>/dev/null)"
 chk "默认读取已保存的 TFO 选择" '[[ "$picked" == "1.1.1.2:443 b.us.example.com us-b" ]]'
-scanner_cache_valid() { return 1; }
 picked="$(pick_target 0 2>/dev/null)"
 chk "不强制时保持原质量顺序" '[[ "$picked" == "1.1.1.1:443 a.us.example.com us-a" ]]'
 target_tfo_detect() { return 1; }
@@ -169,7 +167,7 @@ out="$(target_menu <<< $'1\ny\n0\n' 2>&1)"
 chk "菜单1 可选 TFO 并选支持站" '[[ "$out" == *"当前 target: 1.1.1.2:443"* ]]'
 chk "菜单1 保存 TFO 选择" '[[ "$(state_get TARGET_REQUIRE_TFO 0)" == 1 ]]'
 state_set TARGET_REQUIRE_TFO 0
-out="$(target_menu <<< $'2\n3\ny\nn\n0\n' 2>&1)"
+out="$(target_menu <<< $'2\n2\ny\nn\n0\n' 2>&1)"
 chk "菜单2 选地区后可选 TFO" '[[ "$out" == *"当前 target: 1.1.1.2:443"* ]]'
 chk "菜单2 保存 TFO 选择" '[[ "$(state_get TARGET_REQUIRE_TFO 0)" == 1 ]]'
 target_tfo_detect() { return 1; }
@@ -195,16 +193,17 @@ chk "定义 node_retarget_menu"     'grep -q "^node_retarget_menu()" lib/nodes.s
 chk "定义 target_region_table"    'grep -q "^target_region_table()" lib/target.sh'
 chk "定义 target_scan_flow"       'grep -q "^target_scan_flow()" lib/target.sh'
 chk "定义地域 TFO 选站流程"        'grep -q "^target_region_pick_flow()" lib/target.sh'
-chk "菜单1/2 共用 TFO 选站流程"    '[[ $(grep -c "picked=\"\$(target_region_pick_flow)\"" lib/target.sh) -eq 2 ]]'
+chk "菜单1/2 共用 TFO 选站流程"    '[[ $(grep -c "picked=\"\$(target_region_pick_flow" lib/target.sh) -eq 2 ]]'
 chk "扫描流程接 node_retarget_menu" 'grep -q "node_retarget_menu \"\$st\" \"\$ss\"" lib/target.sh'
 chk "地区菜单用编号选择"          'grep -q "选择地区编号" lib/target.sh'
 chk "手动指定后也问替换"          'grep -q "node_retarget_menu \"\$h\" \"\$s\"" lib/target.sh'
 
 echo "=== 强制 TFO 失败后的回退询问 ==="
-chk "提示本机网段没有 TFO 站点"    'grep -q "都没有支持被动 TFO 的站点" lib/target.sh'
-chk "说明 TFO 只省 1 个 RTT"       'grep -q "TFO 只省首连 1 个 RTT" lib/target.sh'
-chk "问是否改为不强制"             'grep -q "改为不强制 TFO、按质量重选" lib/target.sh'
-chk "重选时去掉 --require-tfo"     'grep -Fq -- "\"--require-tfo\" ]] || plain" lib/target.sh'
+state_set TARGET_CUSTOM keep.example:443
+state_set TARGET_REGION jp
+target_validate() { return 1; }
+target_menu <<< $'1\nn\n0\n' >/dev/null 2>&1
+chk "失败时保留旧目标" '[[ "$(state_get TARGET_CUSTOM)" == keep.example:443 && "$(target_region)" == jp ]]'
 
 echo "=== 语言层：新词条命中（英文模式无残留中文） ==="
 en="$( XHY_LANG_EFFECTIVE=en xhy_t '   1) 添加节点               2) 编辑节点' )"

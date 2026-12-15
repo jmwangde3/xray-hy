@@ -68,7 +68,7 @@ chk "旧二进制默认不再归档"          'grep -q "XHY_BACKUP_CORE:-0" lib/
 chk "update_core 有回滚副本闸门"    'grep -q "不足 100 MB，无法建立回滚副本" lib/update.sh'
 chk "self_check 有磁盘余量行"      'grep -q "磁盘余量 : " lib/update.sh'
 chk "self_check 阈值按机型自适应"   'grep -q "_low=80; else _low=200" lib/update.sh'
-chk "preflight 阈值小盘取 90 MB"    'grep -q "need_mb=90; else need_mb=300" lib/update.sh'
+chk "preflight 阈值小盘取 120 MB"    'grep -q "need_mb=120; else need_mb=300" lib/update.sh'
 chk "geodata 更新前查余量"          'grep -q "disk_need 45" lib/update.sh'
 chk "定义 cmd_clean"               'grep -q "^cmd_clean()" lib/backup.sh'
 chk "定义 disk_free_mb"            'grep -q "^disk_free_mb()" lib/common.sh'
@@ -82,6 +82,10 @@ chk "self_check 检测遗留钩子"       'grep -q "发现遗留定时任务" li
 chk "帮助说明 tarballs 含义"       'grep -Fq "tarballs = xhy backup 产物" entry/main.sh'
 
 echo "=== file_kb / human_kb ==="
+mkdir -p "$TEST_TMP/tree/child"
+head -c 32768 /dev/zero >"$TEST_TMP/tree/root.bin"
+chk "directory includes files above subdirectories" '[[ "$(file_kb "$TEST_TMP/tree")" == "$(du -sk "$TEST_TMP/tree" | cut -f1)" ]]'
+
 printf '0123456789abcdef' >"$TEST_TMP/kb-probe"
 chk "file_kb 返回数字"        '[[ "$(file_kb "$TEST_TMP/kb-probe")" =~ ^[0-9]+$ ]]'
 chk "file_kb 不存在的路径给 0" '[[ "$(file_kb "$TEST_TMP/nope-xyz")" == "0" ]]'

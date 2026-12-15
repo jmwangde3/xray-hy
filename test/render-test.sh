@@ -55,6 +55,10 @@ chk "reality keeps xtls-rprx-vision" \
 chk "direct has no security layer" \
     "grep -q '\"security\": \"none\"' '$XHY_CONFDIR/direct_8080.json'"
 
+for name in reality_443 xhttp_8081; do
+    chk "$name minClientVer" "grep -q '\"minClientVer\": \"0.0.0\"' '$XHY_CONFDIR/$name.json'"
+done
+
 echo "=== share links ==="
 for f in "$XHY_NODES"/*.env; do
     uri="$(link_uri "$f")"

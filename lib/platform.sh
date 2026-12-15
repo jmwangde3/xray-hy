@@ -56,6 +56,18 @@ detect_platform() {
 # remotely is the single most common way to lock oneself out of a VPS.
 detect_ssh_port() {
     local p="" f
+    XHY_SSH_EFFECTIVE=""
+    if have_cmd sshd; then
+        XHY_SSH_EFFECTIVE="$(sshd -T 2>/dev/null | awk '
+            $1 ~ /^(port|permitrootlogin|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication)$/ {print $1,$2}
+        ')" || XHY_SSH_EFFECTIVE=""
+        p="$(awk '$1=="port" {print $2; exit}' <<<"$XHY_SSH_EFFECTIVE")"
+    fi
+    # 远程执行时优先保住当前实际接入端口（包括多端口及 socket activation）。
+    if [[ "${SSH_CONNECTION:-}" =~ [[:space:]]([0-9]+)$ ]]; then
+        p="${BASH_REMATCH[1]}"
+    fi
+    if [[ "$p" =~ ^[1-9][0-9]{0,4}$ ]] && valid_port "$p"; then XHY_SSH_PORT="$p"; return 0; fi
     for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
         [[ -r "$f" ]] || continue
         # 每个 grep 都可能无匹配（Alpine 出厂 sshd_config 全是注释行）；
@@ -181,4 +193,33 @@ platform_summary() {
     printf 'Init     : %s\n' "$XHY_INIT"
     printf '架构     : %s (Xray asset: Xray-linux-%s.zip)\n' "$(uname -m)" "$XHY_ARCH"
     printf 'SSH 端口 : %s (只读，脚本不会修改 sshd_config)\n' "$XHY_SSH_PORT"
+}
+
+# 只输出白名单字段。sshd -T 是全局配置，不能据此推断 Match 下每个用户的认证结果。
+host_summary() {
+    local swap_info
+    if [[ -n "${XHY_SSH_EFFECTIVE:-}" ]]; then
+        awk 'BEGIN {printf "sshd -T  :"} {printf " %s=%s",$1,$2} END {print ""}' <<<"$XHY_SSH_EFFECTIVE"
+    else
+        printf 'sshd -T  : N/A\n'
+    fi
+    if [[ -r /proc/meminfo ]]; then
+        awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2}
+             END {printf "RAM (MiB): %d / %d available\n",a/1024,t/1024}' /proc/meminfo
+    fi
+    if [[ -r /proc/swaps ]]; then
+        swap_info="$(awk 'NR>1 {if ($1 ~ /^\/dev\/zram/) z+=$3; else d+=$3}
+            END {printf "disk=%d MiB zram=%d MiB",(d+512)/1024,(z+512)/1024}' /proc/swaps)"
+        printf 'Swap     : %s swappiness=%s\n' "$swap_info" "$(sysctl -n vm.swappiness 2>/dev/null || echo '?')"
+    fi
+    printf 'Time zone: %s\n' "$(date '+%Z %z')"
+    printf '/tmp     : %s MiB free\n' "$(disk_free_mb /tmp)"
+    if [[ "$XHY_DISTRO" == alpine ]]; then
+        printf 'Storage  : /var/log %s, /var/cache/apk %s\n' \
+            "$(human_kb "$(file_kb /var/log)")" "$(human_kb "$(file_kb /var/cache/apk)")"
+    fi
+    local p
+    for p in 8443 8444; do
+        if port_busy "$p" udp; then printf 'UDP/%s : LISTEN\n' "$p"; fi
+    done
 }

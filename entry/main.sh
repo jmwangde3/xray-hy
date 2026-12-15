@@ -147,32 +147,18 @@ Usage: xhy <command> [options]
     mode: direct | tunnel | reality | xhttp | hy2
     add opts: --host --path --uuid --sni --target --domain --token --reality
               --masq --masq-proxy --up --down   (hy2 only)
-              --scan [--scan-cidr CIDR] [--scan-refresh]   (reality only)
+              --scan   (reality only)
               --tfo auto|on|off            (reality/xhttp; auto = follow target)
     Default ports: direct 8080 / tunnel 10086 / reality 443 / xhttp 8081 / hy2 8443(UDP)
     hy2 uses Xray's built-in Hysteria2 inbound (v26.3.27+), self-signed cert + pinSHA256
     hy2 default masquerade is a static page; --masq-proxy proxies a real site
       (looks better, but unauthenticated traffic uses this host's bandwidth)
 
-  Camouflage site auto-scan
-    scan [CIDR]                 Scan this rack's subnet, show 3-5 candidates (cached)
-    scan --require-tfo          Only TFO-capable sites; otherwise asks once
-    scan --list                 Show cached candidates and scores
-    scan --verify               Re-verify cached candidates, drop stale ones
-    scan --refresh              Ignore cache and rescan
-    scan --clear                Clear cache
-    How it works: RealiTLScanner enumerates TLS 1.3 + h2 sites in a /24, each is
-    validated with its real SNI (cert/redirect/CDN) and scored; the top 3-5 are
-    shown for you to pick (scripted calls take the best score).
-    TFO is display/filter only, never part of the score: by default we pick by
-    quality (TFO-capable sites may still appear); with --require-tfo only
-    TFO-capable ones remain. If the /24 (or cache) has no TFO-capable site it
-    auto-widens to the /21 of the same rack and rescans once.
-    Every candidate is labelled "TFO: yes / no" (live probe, not cached),
-    including [ok] lines, the shortlist, scan --list and scan --verify.
-    Results go to /etc/xray-hy/scan-cache.tsv (7 days); later REALITY nodes
-    reuse it without rescanning. amd64 / arm64 only; other arches use the
-    built-in region library.
+  REALITY targets
+    scan [--require-tfo]        Show up to 3 verified regional sites by TLS time
+    target check                Verify current REALITY nodes
+    target check HOST[:PORT] [SNI]   Verify one HTTPS endpoint
+    Prefer your own site. No subnet probing or automatic changes to existing nodes.
 
   Camouflage site / REALITY terms (xhy target -> 6)
     target(dest)   Address the server connects to (IP:port or domain:port).
@@ -183,8 +169,7 @@ Usage: xhy <command> [options]
     Behind a CDN?  dest = origin IP, SNI stays the domain:
         xhy add reality --port 443 --target 1.2.3.4:443 --sni www.example.com
     Menu 9) -> 3) manual accepts the same form (1.2.3.4:443,sni=www.example.com);
-    validation uses --resolve to hit that IP and verify the cert covers the name.
-    Or just xhy scan: auto-scan this rack's subnet and pick the best site (cached).
+    Validation uses the actual destination port and the certificate for the SNI.
 
   TFO (TCP Fast Open) - follows the target by default, can be overridden
     Xray's tcpFastOpen really works (accepts early data in SYN, answers
@@ -233,7 +218,7 @@ Usage: xhy <command> [options]
     restore <file>              Verify then restore (auto rollback on failure)
     clean [backups|snapshots|tarballs|tmp|all|purge]  Drop old core backups / snapshots; purge = wipe ALL (before imaging)
                                 A full root fs makes sshd unreachable while the
-                                proxy keeps working; check `xhy check` disk line
+                                proxy keeps working. Check disk space with xhy check
                                 tarballs = xhy backup output, tmp = xray-rollback.*
     export clash|singbox [--out F]  Export mihomo/Clash or sing-box configs
 
@@ -295,29 +280,18 @@ xray-hy $XHY_VERSION - 模块化 Xray 部署管理 (Debian/Ubuntu, Alpine, RHEL 
     mode: direct | tunnel | reality | xhttp | hy2
     add 选项: --host --path --uuid --sni --target --domain --token --reality
               --masq --masq-proxy --up --down   (hy2 专用)
-              --scan [--scan-cidr CIDR] [--scan-refresh]   (reality 专用)
+              --scan   (reality 专用)
               --tfo auto|on|off            (reality/xhttp；auto=跟随伪装站，默认)
     默认端口: direct 8080 / tunnel 10086 / reality 443 / xhttp 8081 / hy2 8443(UDP)
     hy2 用 Xray 内置 Hysteria2 入站(v26.3.27+)，自签证书 + pinSHA256 链接
     hy2 默认 masquerade type=string（静态页）；--masq-proxy 改为反代真站，
       伪装性更好，但未认证流量会走本机带宽
 
-  伪装站自动扫描
-    scan [网段]                 扫本机机房网段，列出 3-5 个候选让你挑（结果缓存复用）
-    scan --require-tfo          只列出支持被动 TFO 的候选；不给则交互询问一次
-    scan --list                 查看缓存里的候选与打分
-    scan --verify               复核缓存候选，剔除已失效的
-    scan --refresh              忽略缓存重新扫描
-    scan --clear                清除缓存
-    原理: 用 RealiTLScanner 在 /24 里枚举 TLS 1.3 + h2 站点，再逐个用真实 SNI
-    做证书/跳转/CDN 校验并打分，最后列出前 3-5 个候选由你选（脚本化调用
-    自动取最高分）。TFO 只是展示/过滤项，不参与打分：不强制时按质量选，
-    结果里也可能带支持 TFO 的站点；强制时只留支持 TFO 的。
-    --require-tfo 在 /24（或缓存）里没找到时，会自动扩到同机房 /21 再扫一次。
-    每个候选后面都标注「TFO 支持 / 不支持」（现场探测，不写进缓存），
-    包括 [ok] 校验行、3-5 短名单、scan --list 与 scan --verify。
-    结果记在 /etc/xray-hy/scan-cache.tsv（默认 7 天），此后再建 REALITY 节点
-    直接复用，不会重复扫描。仅 amd64 / arm64 支持，其它架构回退内置地区库。
+  REALITY 候选
+    scan [--require-tfo]        按握手耗时列出同地区最多 3 个合格站点
+    target check                只读复核现有 REALITY 节点的目标
+    target check 主机[:端口] [SNI]   只校验指定目标
+    优先使用自有站点。不扫描网段，不自动替换已有节点。
 
   伪装站 / REALITY 名词（xhy target 里输入 6 可随时查看）
     target(dest)  服务端主动去连的目的地址（IP:端口 或 域名:端口），未认证流量
@@ -327,8 +301,7 @@ xray-hy $XHY_VERSION - 模块化 Xray 部署管理 (Debian/Ubuntu, Alpine, RHEL 
     目标站挂在 CDN 后面时，dest 要写「源站 IP」、SNI 仍写域名，例如：
         xhy add reality --port 443 --target 1.2.3.4:443 --sni www.example.com
     交互菜单 9) 伪装站 → 3) 手动指定 支持同一写法（1.2.3.4:443,sni=www.example.com），
-    校验会用 --resolve 打该 IP，测证书是否真的覆盖这个域名。
-    不想手挑就用 xhy scan：自动扫本机机房网段并选最优站点（结果缓存复用）。
+    校验使用实际目标端口和 SNI 对应的证书。
 
   TFO（TCP Fast Open）— 默认跟随伪装站，可强制覆盖
     Xray 的 tcpFastOpen 实测确实生效（服务端能收 SYN 里的 early data、能给
@@ -442,7 +415,9 @@ cmd_install() {
     stage 4 7 "下载并校验 Xray"
     # 版本二选一：最新版功能全，但 >=26.9.8 的 REALITY 要求 MLKEM ClientHello，
     # sing-box / mihomo 客户端连不上（SagerNet/sing-box#4520）；钉死版没这问题。
-    if confirm "安装最新版 Xray？(回车/n = 钉死 ${XHY_PINNED_VERSION}，sing-box/mihomo 客户端兼容性最好)" "n"; then
+    if [[ -n "$(state_get XRAY_CHANNEL '')" ]]; then
+        info "XRAY_CHANNEL=$(xray_channel) (xhy core channel)"
+    elif confirm "安装最新版 Xray？(回车/n = 钉死 ${XHY_PINNED_VERSION}，sing-box/mihomo 客户端兼容性最好)" "n"; then
         xray_set_channel latest
     else
         xray_set_channel pinned
@@ -507,19 +482,16 @@ EOF
         reality)
             xhy_t <<'EOF'
   伪装站（target / dest）来源：
-    1) 自动扫描本机机房网段，选最优站点（推荐；有缓存直接复用，不重复扫）
-    2) 内置地区库（按 VPS 出口国家匹配）
+    1) 已固定的站点或同地区候选
+    2) 从同地区候选中选择（最多 3 个）
     3) 手动指定 target / SNI
 EOF
             case "$(ask '选择' '1')" in
-                1)
-                    opts+=(--scan)
-                    if [[ -s "$SCANNER_CACHE" ]] && scanner_cache_valid; then
-                        info "已有 $(scanner_cache_age_h) 小时前的扫描缓存（$(scanner_cache_count) 个候选）"
-                        if confirm "忽略缓存重新扫描？" "n"; then opts+=(--scan-refresh); fi
-                    else
-                        info "扫描范围默认是本机公网 IP 所在 /24；无合格站点、或强制 TFO 时没找到支持 TFO 的站，会自动扩到 /21 再扫一次"
-                    fi ;;
+                1) ;;
+                2) local choice
+                   choice="$(scanner_pick "$(state_get TARGET_REQUIRE_TFO 0)" choose)" || return 1
+                   read -r target sni _ <<<"$choice"
+                   opts+=(--target "$target" --sni "$sni") ;;
                 3)
                     # 一条输入：host[:port][,sni=xxx]；不写 sni= 时 SNI 与 target 同名。
                     # 目标站在 CDN 后面时用「源站 IP + 域名 SNI」：1.2.3.4:443,sni=www.example.com
@@ -540,15 +512,11 @@ EOF
                         return 1
                     fi
                     opts+=(--target "$t_in" --sni "${ts:-${t_in%%:*}}") ;;
-                *)
-                    info "使用内置地区库（conf/targets.tsv）..." ;;
+                *) return 1 ;;
             esac ;;
         xhttp)
             if confirm "叠加 REALITY（无需证书）？" "n"; then
                 extra+=(--reality)
-                if confirm "自动扫描本机机房网段挑伪装站？（n = 用内置地区库）" "y"; then
-                    extra+=(--scan)
-                fi
             fi ;;
         tunnel)
             domain="$(ask 'Cloudflare 公开主机名' '')"
@@ -589,56 +557,17 @@ cmd_add() {
     node_add "$mode" "$port" "${opts[@]}"
 }
 
-# xhy scan [网段] [--refresh|--list|--verify|--clear]
 cmd_scan() {
-    local cidr="" refresh=0 mode="run" best st ss sl require=0
-    while (( $# > 0 )); do
+    local require=0
+    while (( $# )); do
         case "$1" in
-            --refresh) refresh=1; shift ;;
-            --list)    mode="list"; shift ;;
-            --clear)   mode="clear"; shift ;;
-            --verify)  mode="verify"; shift ;;
-            --require-tfo) require=1; shift ;;
-            --cidr)    cidr="${2:?--cidr 需要网段}"; shift 2 ;;
-            -*)        die "未知参数: $1（用法: xhy scan [网段] [--refresh|--list|--verify|--clear|--require-tfo]）" ;;
-            *)         cidr="$1"; shift ;;
+            --require-tfo) require=1 ;;
+            --refresh|--verify|--list) ;; # 每次都实时校验，不使用旧缓存
+            *) err "Usage: xhy scan [--require-tfo] (CIDR disabled)"; return 1 ;;
         esac
+        shift
     done
-    case "$mode" in
-        list)   scanner_cache_show ;;
-        clear)  scanner_cache_clear ;;
-        verify) scanner_cache_verify ;;
-        run)
-            local -a args=()
-            if (( refresh == 1 )); then args+=(--refresh); fi
-            if [[ -n "$cidr" ]]; then args+=(--cidr "$cidr"); fi
-            # 交互式问一次「是否必须 TFO」；显式给了 flag 或非 tty 时跳过。
-            if (( require == 0 )) && [[ -t 0 ]]; then
-                printf '是否只选支持 TFO 的伪装站？(y/N，回车=不强制): ' >&2
-                local ans=""
-                if { read -r ans < /dev/tty; } 2>/dev/null; then :; else ans=""; fi
-                printf '\n' >&2
-                if [[ "$ans" == "y" || "$ans" == "Y" ]]; then require=1; fi
-            fi
-            if (( require == 1 )); then args+=(--require-tfo); fi
-            if best="$(scanner_pick ${args[@]+"${args[@]}"})"; then
-                read -r st ss sl <<<"$best"
-                printf '\n最优伪装站: target=%s  SNI=%s（来源 %s）\n\n' "$st" "$ss" "$sl"
-                printf '  直接建节点（用缓存，不再扫描）:\n'
-                printf '    xhy add reality --port 443 --target %s --sni %s\n\n' "$st" "$ss"
-                printf '  或让它自己挑（缓存有效期内同样不重扫）:\n'
-                printf '    xhy add reality --port 443 --scan\n'
-            else
-                if (( require == 1 )); then
-                    err "自动扫描失败：/24 与 /21 里都没有支持被动 TFO 的候选"
-                    err "可去掉 --require-tfo 按质量选，或 xhy scan --cidr <其它网段> --require-tfo"
-                    err "也可改用 xhy target → 2) 指定地区，或 3) 手动指定"
-                else
-                    err "自动扫描失败；可改用 xhy target → 1) 内置地区库，或 3) 手动指定"
-                fi
-                return 1
-            fi ;;
-    esac
+    scanner_pick "$require" list 2>&1
 }
 
 cmd_config_set() { config_transaction _cmd_config_set "$@"; }
@@ -846,6 +775,14 @@ main() {
         --version|version) printf 'xray-hy %s (build %s)\n' "$XHY_VERSION" "$XHY_BUILD"; return 0 ;;
     esac
 
+    # 这两个查询不安装脚本、不拿配置写锁、不迁移旧文件。
+    if [[ "$cmd" == scan ]]; then cmd_scan "$@"; return; fi
+    if [[ "$cmd" == target && "${1:-}" == check ]]; then
+        if (( $# == 1 )); then target_check_current; return; fi
+        (( $# == 2 || $# == 3 )) || { err "Usage: xhy target check HOST[:PORT] [SNI]"; return 1; }
+        target_validate "$2" "${3:-}"
+        return
+    fi
     need_root
     detect_platform
     acquire_lock
@@ -897,7 +834,6 @@ main() {
         clean)      cmd_clean "$@" ;;
         relay)      cmd_relay "$@" ;;
         warp)       cmd_warp "$@" ;;
-        scan)       cmd_scan "$@" ;;
         firewall)   case "${1:-status}" in
                         # --quiet is passed by the boot unit; forward it so boot
                         # logs stay clean.

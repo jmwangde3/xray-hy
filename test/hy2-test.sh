@@ -29,6 +29,16 @@ SECURITY=tls
 CREATED=2026-01-01
 EOF
 
+ss() {
+    case "$*" in
+        "-H -lun") printf 'UNCONN 0 0 *:8444 *:*\n' ;;
+        "-H -ltn") printf 'LISTEN 0 128 [::]:443 [::]:*\n' ;;
+    esac
+}
+chk "UDP listener isolated from TCP" 'port_busy 8444 udp && ! port_busy 8444 && port_busy 443 && ! port_busy 443 udp'
+chk "UDP port exact match" '! port_busy 444 udp'
+chk "reject unmanaged UDP on add" '! _node_add hy2 8444 --host example.test && ! node_exists hy2 8444'
+chk "reject unmanaged UDP on edit" '! _node_edit_apply hy2 8443 PORT=8444 && node_exists hy2 8443'
 echo "=== fragment ==="
 write_fragment "$XHY_NODES/hy2_8443.env" && chk "render hy2" "true" || chk "render hy2" "false"
 chk "valid JSON" "$PY -c 'import json,sys; json.load(open(sys.argv[1]))' '$XHY_CONFDIR/hy2_8443.json'"

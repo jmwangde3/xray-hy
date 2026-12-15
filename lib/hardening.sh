@@ -351,6 +351,17 @@ _fw_snapshot() {
 firewall_apply() {
     local mode="${1:-$(state_get FIREWALL_MODE safe)}" quiet="${2:-}" guard
     have_cmd iptables || { warn "未安装 iptables，跳过防火墙配置"; return 1; }
+    # strict 最后会丢弃未登记的 UDP。原生 Hysteria 独立运行，不能替它开放或切断端口。
+    if [[ "$mode" == strict ]]; then
+        local p registered
+        registered="$(firewall_udp_ports)"
+        for p in 8443 8444; do
+            if port_busy "$p" udp && ! grep -qx "$p" <<<"$registered"; then
+                err "UDP/$p 未由 xhy 管理，strict 会中断服务。请使用 safe"
+                return 1
+            fi
+        done
+    fi
     guard="$(state_get SSH_GUARD on)"
     install -d -m 0700 "$XHY_BACKUP"
     # 空规则不值一份快照：`iptables -F` 之后存下来的是两百多字节的空表，还会按

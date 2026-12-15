@@ -319,6 +319,7 @@ render_reality() {
       "serverNames": [ "${SNI}" ],
       "privateKey": "${PRIVATE_KEY}",
       "shortIds": [ "${SHORT_ID}" ],
+      "minClientVer": "0.0.0",
 $(limit_fallback_json)
       "xver": 0
     },
@@ -340,6 +341,7 @@ render_xhttp() {
       "serverNames": [ "${SNI}" ],
       "privateKey": "${PRIVATE_KEY}",
       "shortIds": [ "${SHORT_ID}" ],
+      "minClientVer": "0.0.0",
 $(limit_fallback_json)
       "xver": 0
     },
@@ -430,7 +432,7 @@ _node_add() {
     local mode="$1" port="$2"; shift 2
     local host="" path="" sni="" target="" token="" domain="" uuid="" with_reality="0"
     local masq="" up="" down=""
-    local use_scan="0" scan_cidr="" scan_refresh="0"
+    local use_scan=0
     local masq_mode="string" tfo_opt="auto" tfo_val="0"
     while (( $# > 0 )); do
         case "$1" in
@@ -447,9 +449,8 @@ _node_add() {
             --tfo)    tfo_opt="$2"; shift 2 ;;
             --masq-proxy) masq_mode="proxy"; shift ;;
             --reality) with_reality="1"; shift ;;
-            --scan)        use_scan="1"; shift ;;
-            --scan-cidr)   scan_cidr="$2"; shift 2 ;;
-            --scan-refresh) scan_refresh="1"; shift ;;
+            --scan|--scan-refresh) use_scan=1; shift ;;
+            --scan-cidr) die "CIDR disabled. Use xhy scan or --target." ;;
             *) die "未知参数: $1" ;;
         esac
     done
@@ -466,7 +467,9 @@ _node_add() {
     init_dirs
     [[ -x "$XRAY_BIN" ]] || die "尚未安装 Xray，请先运行: xhy install"
 
-    if port_busy "$port"; then
+    if [[ "$mode" == hy2 ]]; then
+        if port_busy "$port" udp; then err "UDP/$port 已被占用"; return 1; fi
+    elif port_busy "$port"; then
         warn "端口 $port 已被占用，请确认不是其它服务。"
         confirm "仍要继续？" "n" || return 1
     fi
@@ -476,46 +479,31 @@ _node_add() {
     host="${host:-$(public_ip)}"
     [[ "$path" == /* ]] || path="/$path"
 
-    # 自动扫描伪装站（--scan）。放在这里而不是各分支里：reality 与
-    # xhttp --reality 都走同一段解析，扫出来的结果就是普通的 --target/--sni，
-    # 后面的校验、渲染、回滚逻辑完全不用改。
-    if [[ "$use_scan" == "1" && -z "$target" ]]; then
-        if [[ "$mode" != "reality" && "$with_reality" != "1" ]]; then
-            warn "--scan 只对 REALITY 类节点有意义（reality / xhttp --reality），已忽略"
-        else
-            local -a scargs=()
-            local sp sl
-            if [[ "$scan_refresh" == "1" ]]; then scargs+=(--refresh); fi
-            if [[ -n "$scan_cidr" ]]; then scargs+=(--cidr "$scan_cidr"); fi
-            if sp="$(scanner_pick ${scargs[@]+"${scargs[@]}"})"; then
-                read -r target sni sl <<<"$sp"
-                info "自动扫描选中: target=$target SNI=$sni（来源 scan${sl:+ $sl}）"
-            else
-                warn "自动扫描没有找到可用站点，回退到内置伪装站库"
-                target=""
-            fi
-        fi
-    fi
-
     local public=1 priv="" pub="" sid="" tgt="" t_sni="" label="" security="none"
     local pairs=() picked="" kp=""
     if [[ -n "$target" && "$target" != *:* ]]; then target="${target}:443"; fi
 
+    # 两种 REALITY 入站共用校验，只有通过后才创建快照和密钥。
+    if [[ "$mode" == reality || ( "$mode" == xhttp && ( "$with_reality" == 1 || -n "$target" ) ) ]]; then
+        if [[ -n "$target" ]]; then
+            tgt="$target"; t_sni="${sni:-${target%%:*}}"
+            target_validate "$tgt" "$t_sni" || return 1
+        else
+            if (( use_scan )); then
+                picked="$(scanner_pick "$(state_get TARGET_REQUIRE_TFO 0)")" || return 1
+            else
+                picked="$(pick_target)" || return 1
+            fi
+            read -r tgt t_sni label <<<"$picked"
+            if [[ -n "$sni" && "$sni" != "$t_sni" ]]; then
+                t_sni="$sni"
+                target_validate "$tgt" "$t_sni" || return 1
+            fi
+        fi
+    fi
     snapshot_state
     case "$mode" in
         reality)
-            if [[ -n "$target" ]]; then
-                tgt="$target"; t_sni="${sni:-${target%%:*}}"
-                if is_ip_literal "${tgt%%:*}" && [[ -z "$sni" ]]; then
-                    die "target 是 IP 时必须同时给 --sni 域名（dest=IP、SNI=域名，例：--target 1.2.3.4:443 --sni www.example.com）"
-                fi
-                target_validate "$tgt" "$t_sni" || confirm "校验未通过，仍要使用？" "n" || return 1
-            else
-                picked="$(pick_target)" || return 1
-                [[ -n "$picked" ]] || { err "伪装站选择失败"; return 1; }
-                read -r tgt t_sni label <<<"$picked"
-                [[ -n "$sni" ]] && t_sni="$sni"
-            fi
             kp="$(x25519_keypair)" || return 1
             read -r priv pub <<<"$kp"
             [[ -n "$priv" && -n "$pub" ]] || { err "x25519 密钥生成失败"; return 1; }
@@ -535,24 +523,12 @@ _node_add() {
         xhttp)
             if [[ "$with_reality" == "1" || -n "$target" ]]; then
                 security="reality"
-                if [[ -n "$target" ]]; then
-                    tgt="$target"; t_sni="${sni:-${target%%:*}}"
-                    if is_ip_literal "${tgt%%:*}" && [[ -z "$sni" ]]; then
-                        die "target 是 IP 时必须同时给 --sni 域名（dest=IP、SNI=域名）"
-                    fi
-                    target_validate "$tgt" "$t_sni" || confirm "校验未通过，仍要使用？" "n" || return 1
-                else
-                    picked="$(pick_target)" || return 1
-                    [[ -n "$picked" ]] || { err "伪装站选择失败"; return 1; }
-                    read -r tgt t_sni label <<<"$picked"
-                    [[ -n "$sni" ]] && t_sni="$sni"
-                fi
                 kp="$(x25519_keypair)" || return 1
                 read -r priv pub <<<"$kp"
                 [[ -n "$priv" && -n "$pub" ]] || { err "x25519 密钥生成失败"; return 1; }
                 sid="$(rand_hex 8)"
             fi
-            tfo_val="$(tfo_decide "$tfo_opt" "${tgt:-}" "${tgt##*:}" "${t_sni:-$host}")"
+            tfo_val="$(tfo_decide "$tfo_opt" "${tgt%%:*}" "${tgt##*:}" "${t_sni:-$host}")"
             pairs=(
                 "MODE=xhttp" "PORT=$port" "PUBLIC=1" "UUID=$uuid" "NODE_PATH=$path"
                 "NODE_HOST=$host" "SNI=${t_sni:-$host}" "TARGET=${tgt:-}"
@@ -678,7 +654,9 @@ _node_edit_apply() {
         if [[ -n "$clash" && "$clash" != "${mode}_${port}" ]]; then
             die "端口 $new_port 已被节点 $clash 占用（不同模式也不能共用端口）"
         fi
-        if port_busy "$new_port"; then
+        if [[ "$new_mode" == hy2 ]]; then
+            if port_busy "$new_port" udp; then err "UDP/$new_port 已被占用"; return 1; fi
+        elif port_busy "$new_port"; then
             warn "端口 $new_port 已被其它进程占用（可能是旧进程尚未退出）"
             confirm "仍要继续？" "n" || return 1
         fi
@@ -776,6 +754,7 @@ node_edit() {
     case "$o_sec" in
         reality)
             v="$(ask '伪装站 target（IP:端口 或 域名:端口）' "$o_tgt")"
+            [[ "$v" == *:* ]] || v="$v:443"
             [[ "$v" != "$o_tgt" ]] && changes+=("TARGET=$v")
             v="$(ask 'SNI（target 是 IP 时必填域名）' "$o_sni")"
             [[ "$v" != "$o_sni" ]] && changes+=("SNI=$v")
@@ -812,6 +791,9 @@ node_edit() {
                 SNI)    new_sni="${pair#*=}" ;;
             esac
         done
+        if [[ "$new_tgt" != "$o_tgt" || "$new_sni" != "$o_sni" ]]; then
+            target_validate "$new_tgt" "$new_sni" || return 1
+        fi
         case "$tfo_choice" in
             on)   changes+=("TFO=1") ;;
             off)  changes+=("TFO=0") ;;
@@ -861,7 +843,7 @@ node_retarget_menu() {
         modes+=("$MODE"); ports+=("$PORT"); tgts+=("$TARGET"); snis+=("$SNI")
     done
     if (( ${#ports[@]} == 0 )); then
-        info "当前没有 REALITY 节点，新伪装站已记为默认 target，下次新建节点会用"
+        info "当前没有 REALITY 节点"
         return 0
     fi
 

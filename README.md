@@ -118,7 +118,7 @@ xhy check                                 # 全量环境自检
 | 防 SSH 爆破 | iptables `recent` **双窗口**：60 秒 30 次 + **1 小时 120 次**（常量 `SSH_BURST_*` / `SSH_SLOW_*`；阈值按正常运维用量校准——VS Code Remote / scp 批量 / 家宽 NAT 共享一轮就是 5-10 个连接）。**`--rcheck`（只读）排在 `--set` 之前**：撞锁后命中 DROP 即停止记录，60 秒滑窗自然滚空，静默等一分钟自动解锁，不再「越试越锁」；IPv4 / IPv6 双栈同时生效；缺 `xt_recent` 时降级并告警 |
 | CF Tunnel | 可选；WS 只监听 `127.0.0.1`，cloudflared 由独立服务托管，Token 存 0600 文件；分享链接按 CF 边缘 TLS 生成 |
 | 防火墙 | `safe`（默认）/ `strict` / `off`；**同时构建 iptables 与 ip6tables 链** —— 只防 IPv4 等于给 `:::22` 留了后门；每次变更前备份两个 family 的规则转储 |
-| 伪装站 | 三档：**`xhy scan` 自动扫描本机机房网段**（RealiTLScanner + 真实 SNI 验证 + 结果缓存，见上节）、`conf/targets.tsv` 地区库按 VPS 出口国家匹配、`xhy target` 手动固定 target/SNI 或单独校验；三者都做 TLS 1.3 / HTTP/2 / 无重定向 / 非 CDN 校验，并支持「dest=源站 IP、SNI=域名」（`--target 1.2.3.4:443 --sni www.example.com`，交互菜单写作 `1.2.3.4:443,sni=www.example.com`）|
+| 伪装站 | `xhy target check` 复核已有目标，`xhy scan` 在本机目标和地区名单中列出最多 3 个通过校验的站点。可用 `xhy target` 固定自有站点。 |
 | 后续更新 | `xhy update script`（新构建整文件替换；**涉及 relay 的升级自动 `relay reapply`**）/ `core` / `geodata [--force] [--source loyalsoldier\|official]` / `config`（重建全部节点）/ `all` |
 | 五种模式 | `direct`、`tunnel`、`reality`、`xhttp`、`hy2`（Xray 原生 Hysteria2 入站，UDP/QUIC + 自签证书 + `pinSHA256` 分享链接） |
 | 导出链接 | `xhy link --all` / `--uri` / `--qr` / `--png FILE`（终端二维码 65×33 列，PNG 0600；服务器是 IPv4 字面量且开了双栈时自动附 **IPv6 变体链接**） |
@@ -136,50 +136,30 @@ xhy check                                 # 全量环境自检
 | `SNI` | 客户端 TLS 握手时明文声明的域名（ClientHello 的 `server_name`）。服务端按它选证书，REALITY 也拿它判断这次访问像不像正常流量。 |
 | `serverNames` | Xray 配置字段，等于允许的 SNI 白名单，一般写一个域名；它必须被 target 的证书覆盖，否则回落握手会证书不匹配——看起来就是一台假站。 |
 
-**为什么有时要「IP 和域名分开填」**：目标站挂在 CDN 后面时，域名解析到的是 CDN 边缘 IP。此时 `target` 若也写域名，REALITY 就在替 CDN 做转发（特征不像源站，Xray 官方把这叫「变成开放转发器」）。正确做法是 `target` 写源站 IP、`SNI` 仍写域名：
+### REALITY 目标选择
+
+优先使用自己管理、证书有效的 HTTPS 站点。同机部署时，让 HTTPS 服务与 REALITY 监听不同端口，避免回环。下例中的域名和端口需要替换成实际值。
 
 ```sh
-xhy add reality --port 443 --target 1.2.3.4:443 --sni www.example.com
-# 或交互菜单：xhy target → 3) 手动指定 target / SNI → 1.2.3.4:443,sni=www.example.com
+xhy target check                              # 只读复核当前 REALITY 和 XHTTP + REALITY 节点
+xhy target check 127.0.0.1:9443 www.example.com
+xhy scan                                      # 展示至多三个候选
+xhy scan --require-tfo                        # 只保留支持 TFO 的候选
+xhy target                                    # 选项 3 固定目标，选项 7 挑选候选
 ```
 
-校验会带 `curl --resolve www.example.com:443:1.2.3.4` 去打这台 IP，验的是**真实回落到源站**时证书是否覆盖该域名、是否没有 CDN 头，而不是公共 DNS 解析出的边缘节点。target 是 IP 却没给 SNI 时脚本会直接拒绝（否则会渲染出 `SNI=IP` 的废节点）。
+- 查询不安装扫描器、不读取旧扫描结果、不写配置、不重启服务。`scan` 不再接受 CIDR。`--refresh`、`--list`、`--verify` 均实时检查名单，旧版 `--clear` 已移除。
+- 自动模式复核本机已有目标及与出口国家代码相符的 `conf/targets.tsv` 条目。手动选择地区只看该地区。首次打开 `xhy target` 时才写出内嵌名单，已有文件保留。地区标签不保证站点的物理位置。
+- 每个候选用一次直连 HTTPS HEAD 检查实际目的主机、端口和 SNI 证书，要求 TLS 1.3、HTTP/2 和 2xx。跳转或常见 CDN 响应头会被排除。响应头只能用来筛选，无法证明没有 CDN。按建立 TLS 连接所用总时间排序，单次结果不代表长期稳定性或代理吞吐量。
+- 新建节点先使用显式 `--target`，其次复核已固定目标。当没有固定目标时自动选择通过校验的首项。显式 `--scan` 跳过固定偏好。没有合格结果时停止，不使用未通过校验的站点。手动更换已有节点的目标前请确认受影响的节点，并在 SNI 改变时同步客户端。
 
-### 伪装站自动扫描（`xhy scan`）
+### 小盘主机与独立 Hysteria 服务
 
-内置地区库是一份全球静态候选表；但**最合适的伪装站通常就在 VPS 自己的机房里** —— 同一个 /24、同一家运营商、TLS 握手 5ms 上下，而且机架不拆它就一直存在。`xhy scan` 用 [XTLS/RealiTLScanner](https://github.com/XTLS/RealiTLScanner) 把这个网段里所有 **TLS 1.3 + HTTP/2** 的站点列出来，再逐个用**真实 SNI** 验证后排序，取最优的那个。
+`xhy preflight` 和 `xhy check` 展示内存、磁盘 swap、zRAM、时区、临时目录余量和 UDP 8443/8444 监听。Alpine 额外显示日志及 apk 缓存占用。小于 1 GiB 的根分区按 120 MiB 预检，与核心安装检查一致。脚本不自动开 zRAM、清空系统日志或安装定时清理任务。
 
-```sh
-xhy scan                     # 扫本机公网 IP 所在 /24（无合格结果自动扩到同机房 /21）
-xhy scan 47.88.96.0/21       # 指定网段
-xhy scan --refresh           # 忽略缓存重扫
-xhy scan --list              # 看候选与打分（分数 = 延迟 + 状态码 + 内容量）
-xhy scan --verify            # 复核缓存，剔除已失效的站点
-xhy scan --clear             # 清缓存
-```
+SSH 检查只读 `sshd -T` 的端口和认证选项。远程交互优先保留当前连接端口。全局值不能代替具体用户的 Match 规则。脚本不改 SSH 密钥、端口或登录策略。
 
-扫描结果以 **`dest=源站 IP` + `SNI=域名`** 的形式给出，正好是 REALITY 需要的组合：
-
-```
-最优伪装站: target=47.88.102.65:443  SNI=www.easeus.com（来源 scan）
-```
-
-建节点时三选一（交互菜单默认第 1 项）：
-
-```sh
-xhy add reality --port 443 --scan     # 自动扫描（有缓存直接复用，不重复扫）
-xhy add reality --port 443            # 内置地区库（按 VPS 出口国家匹配）
-xhy add reality --port 443 --target 1.2.3.4:443 --sni www.example.com   # 手动
-```
-
-**缓存**：结果写在 `/etc/xray-hy/scan-cache.tsv`（0600，默认 7 天有效），下次建 REALITY 节点直接复用，不再扫描；即使是缓存里的候选，采用前也会再过一遍 REALITY 级校验（证书 / 跳转 / CDN），失效的就跳过。`SCANNER_TTL` 环境变量可改有效期。
-
-**实现上比较要紧的几点**：
-
-- RealiTLScanner 看到的是「该 IP 在无 SNI 时给出的默认证书」，CN 可能是 `*.example.com`；脚本会换成 `www.example.com` / 裸域两个具体 SNI 逐个用 `curl --resolve` 验证，证书不覆盖就用下一个，避免回落到源站时证书对不上。
-- **排除本机 IP**：自己 443 上跑的就是 REALITY，扫回来的是「自己回落到 target 的那张证书」，不排掉会把自己选成 target。
-- 证书里带 `cloudflare` / `fastly` / `akamai` 的、CN 落在 `api` / `proxy` / `test` / `chatgpt` 这类标签上的站点会被直接剔除（一眼就是反代或代理工具）。
-- 只发 `linux-amd64` / `linux-arm64` 二进制；其它架构自动回退到内置地区库。Alpine 是 musl，首次使用会自动装 `libc6-compat`（官方二进制是 glibc 链接的）。
+原生 Hysteria 服务与 Xray 内置 `hy2` 分开管理。新建和改端口时检查 UDP 占用。发现未登记的 UDP 8443 或 8444 正在监听时，中止切换 `strict`，保留已有规则。其他独立服务端口仍需管理员自行核对。重装时沿用已有核心通道，REALITY 和启用 REALITY 的 XHTTP 均写入 `minClientVer=0.0.0`。
 
 ## 版本策略：两个相互冲突的上游边界
 
@@ -274,7 +254,7 @@ xhy core status                          # 标出当前是哪份（geosite >9 MB
 │   ├── service.sh            systemd / OpenRC 服务与配置校验
 │   ├── hardening.sh          BBR、iptables 链、SSH 防爆破（双窗口 recent）
 │   ├── target.sh             伪装站地区库与在线校验
-│   ├── scanner.sh            RealiTLScanner 同网段伪装站扫描与缓存
+│   ├── scanner.sh            地区候选校验与排序
 │   ├── sockopt.sh            streamSettings.sockopt（TFO / tcpNoDelay / keepalive）
 │   ├── nodes.sh              五种模式 inbound 渲染、节点注册表、整体重建、快照
 │   ├── relay.sh              entry / land 中继、balancer、burstObservatory、放行规则
@@ -289,7 +269,7 @@ xhy core status                          # 标出当前是哪份（geosite >9 MB
 安装后（单文件布局，逻辑与仓库完全一致）
 /usr/local/bin/xhy             脚本本体（普通文件、非软链；install.sh 的副本）
 /usr/local/lib/xray-hy/        数据目录
-├── conf/targets.tsv          首次用到伪装站时从内嵌数据生成（之后可直接编辑）
+├── conf/targets.tsv          首次打开目标菜单时生成，可直接编辑
 └── tunnel-run                CF Tunnel 辅助脚本
 
 /etc/xray-hy/                 运行时数据（0700）
@@ -358,7 +338,7 @@ tools/bump-version.sh major --note "破坏性变更"   # 1.3.1 -> 2.0.0
 | 位 | 什么时候动 | 例子 |
 |---|---|---|
 | **major** `X.0.0` | 不兼容变更：配置格式 / 目录结构 / CLI 语义变了，旧节点需要重建 | 节点注册表换格式 |
-| **minor** `x.Y.0` | 新增功能、新命令、新交互，向后兼容 | 本版新增 `xhy scan` |
+| **minor** `x.Y.0` | 新增功能、新命令、新交互，向后兼容 | 新增只读检查命令 |
 | **patch** `x.y.Z` | 修 bug、改文案、小重构，不改变既有行为 | 修一个下载重试 |
 
 工具会自动更新两处版本号、在 `CHANGELOG.md` 顶部插入一节、重建 `install.sh` 并跑全量测试。`xhy version` 显示 `xray-hy 1.2.0 (build <12 位源码哈希>)`；`xhy update script` 用主版本号判断是否需要 `--allow-major`。
@@ -367,7 +347,7 @@ tools/bump-version.sh major --note "破坏性变更"   # 1.3.1 -> 2.0.0
 
 ## 8. 已知限制与测试状态
 
-已在真实 VPS（Alpine 3.23 / OpenRC）上完成端到端部署：`install` 七步全过、REALITY 节点实测可连、`xhy scan` 实机扫出并应用了同机房伪装站；三台机跑 `xhy relay` 中继链路（东京 entry → 硅谷 land）并验收分流。下面的离线测试仍保留，任何机器上都能复跑（不需要 root、不需要网络、不需要真实 Xray）：
+下面的离线测试仍保留，任何机器上都能复跑（不需要 root、不需要网络、不需要真实 Xray）：
 
 ```sh
 bash test/run-all.sh     # 22 个测试文件、915 项断言（含 build.sh --check）
@@ -375,7 +355,7 @@ bash test/run-all.sh     # 22 个测试文件、915 项断言（含 build.sh --c
 
 覆盖：全部脚本语法与单文件产物一致性；五种节点模式的 inbound 片段与合并 `config.json` 合法性；`hy2` 自签证书与 `pinSHA256` 链接；`link --qr/--png`；`i18n` 按 tty 分中英；`add → snapshot → del → rollback` 状态恢复；跨模式端口冲突；伪装站扫描 / 打分 / 缓存；**`hardening` 的 iptables 规则行序**（`--rcheck` 在 `--set` 前、relay 放行在 `RETURN` 前）；**`relay` 的恒明文 / balancer / `burstObservatory` / `fallbackTag` / `streamSettings.sockopt` 层级 / config 与 relay.env 一致性**；**`geodata` 的默认源 / `--source` 切换 / 源标记 / 失败不写标记**；`core` 下载与 `.dgst` 校验；磁盘闸门与 `clean` 行为；`bootstrap` 单文件直装与软链自愈；**`update-relay`** 的 `node_env_files` 过滤（relay.env 不再被当节点）与 relay 指纹 / 自动 reapply 三分支判定；**`reliability`** 的事务回滚 / 旧格式备份恢复；**`cli`** 的 `xhy update` 无参数分发；**`disk`** 的 120 MB 写前闸门与峰值清理；**`persist`** 的 90-xray-hy.conf / modules-load.d 真实文件夹具三分支；**`clean purge`** 清零路径与 `XHY_KEEP_*` 保留数覆盖。
 
-**清理与镜像前**：`xhy clean all` 是「跑完各类别、按保留数留档」，默认留 5 份状态快照 / 20 份 `.bak` / 3 份打包备份 / 3 份防火墙规则快照，小盘上可能一个文件都不删 —— 这是设计，不是 bug。保留数可用 `XHY_KEEP_SNAP` / `XHY_KEEP_BAK` / `XHY_KEEP_TAR` / `XHY_KEEP_BIG` / `XHY_KEEP_RULES` 覆盖。**做镜像 / 交机器前请跑 `xhy clean purge`**：所有保留数归 0，并清掉扫描缓存与 `scan/` 历史结果；状态快照打包了 `nodes/*.env` 的明文凭证，只跑 `all` 等于把凭证副本带进镜像。`all` 不动扫描缓存（7 天内有用，需要单独 `xhy scan --clear`）。
+**清理与镜像前**：`xhy clean all` 是「跑完各类别、按保留数留档」，默认留 5 份状态快照 / 20 份 `.bak` / 3 份打包备份 / 3 份防火墙规则快照，小盘上可能一个文件都不删 —— 这是设计，不是 bug。保留数可用 `XHY_KEEP_SNAP` / `XHY_KEEP_BAK` / `XHY_KEEP_TAR` / `XHY_KEEP_BIG` / `XHY_KEEP_RULES` 覆盖。**做镜像 / 交机器前请跑 `xhy clean purge`**：所有保留数归 0，并清掉扫描缓存与 `scan/` 历史结果；状态快照打包了 `nodes/*.env` 的明文凭证，只跑 `all` 等于把凭证副本带进镜像。`all` 保留旧版扫描文件，v2 选站不读取它们。
 
 **内核参数持久化**：`xhy check` 现在会报「持久化配置 : 完整 / 缺失 / 不完整」。v1.3.0 之前只写 `/etc/sysctl.conf` 的老部署，运行时 BBR 全对但 `/etc/sysctl.d/90-xray-hy.conf` 与 Alpine 的 `modules-load.d/xray-hy.conf` 从未生成，重启会丢大部分调优；`bbr_ensure` 已改为查「文件 + 关键键」，缺则自动重新下发（完整时仍直接返回，不会每次重建 sysctl 文件）。由于 `update script` 不触发 `bbr_ensure`，老部署升完脚本需跑一次 `xhy bbr on`。
 

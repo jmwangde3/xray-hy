@@ -97,6 +97,10 @@ chk 'xhy --version prints version' \
 run_main --help >/dev/null 2>&1
 rc=$?
 chk 'xhy --help exits 0' '[[ "$rc" == 0 ]]'
+xhy() { printf 'unexpected command\n' >&2; }
+XHY_LANG_EFFECTIVE=en run_main --help >"$TEST_TMP/help" 2>"$TEST_TMP/help.err"
+chk 'English help prints literal xhy check without executing it' '[[ ! -s "$TEST_TMP/help.err" ]] && grep -q "with xhy check" "$TEST_TMP/help"'
+
 
 chk 'update all guard is conditional (no bare shift)' \
     'grep -q "all) if (( \$# )); then shift; fi; update_all" entry/main.sh'

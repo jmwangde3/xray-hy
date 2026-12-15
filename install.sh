@@ -144,8 +144,8 @@ fi
 # ===========================================================================
 set -Eeuo pipefail
 
-XHY_VERSION="1.15.2"
-XHY_BUILD="426e25e72af6"
+XHY_VERSION="2.0.0"
+XHY_BUILD="e8353ed27f7a"
 
 # relay 渲染契约版本。改了 lib/relay.sh / nodes.sh 的 config 生成逻辑、
 # 或新增「函数体没变但 config.json 必须重建」的字段时，手工 +1。
@@ -160,7 +160,8 @@ XHY_BUILD="426e25e72af6"
 # update script 会把它连同 relay_* / extra_* 函数体的指纹一起比对，
 # 变了且本机配了 relay 就自动 `relay reapply`，不用人记升级步骤。
 # 纯改文案 / 注释 / 其它模块不要动它（会让每次升级都无谓重载 Xray）。
-XHY_RELAY_SCHEMA="7"
+# 8 = REALITY 和 XHTTP 统一保留 minClientVer。
+XHY_RELAY_SCHEMA="8"
 XHY_UPDATE_CHAIN="1"
 
 # XHY_TRACE=1 xhy install —— 逐行打印，用来定位卡在哪一步。
@@ -179,7 +180,7 @@ fi
 # ===================== lib/common.sh =====================
 # xray-hy / common helpers. Sourced by the entrypoint, never executed directly.
 
-XHY_VERSION="${XHY_VERSION:-1.15.2}"
+XHY_VERSION="${XHY_VERSION:-2.0.0}"
 # 单文件发布时由 build.sh 写入真实构建号；仓库内运行就是 dev。
 XHY_BUILD="${XHY_BUILD:-dev}"
 
@@ -432,7 +433,7 @@ disk_free_mb() {
 # 会显示「释放 0 MB」，看起来像没删掉 —— 这正是 v1.6.2 要修掉的误导。
 file_kb() {
     local k
-    k="$(du -k "$1" 2>/dev/null | awk 'NR==1 {print $1+0; exit}')"
+    k="$(du -sk "$1" 2>/dev/null | awk 'NR==1 {print $1+0; exit}' || true)"
     [[ "$k" =~ ^[0-9]+$ ]] || k=0
     printf '%s' "$k"
 }
@@ -555,14 +556,16 @@ valid_port() {
 }
 
 port_busy() {
-    local p="$1"
+    local p="$1" flag=t
+    [[ "${2:-tcp}" == udp ]] && flag=u
+    # ss -t/-u 不带协议列，netstat 带协议列，两者本地地址都在第 4 列。
     if have_cmd ss; then
-        ss -H -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${p}$"
+        ss -H "-l${flag}n" 2>/dev/null
     elif have_cmd netstat; then
-        netstat -ltn 2>/dev/null | awk '{print $4}' | grep -qE "[:.]${p}$"
+        netstat "-l${flag}n" 2>/dev/null
     else
         return 1
-    fi
+    fi | awk -v p="$p" '$4 ~ ("[:.]" p "$") { busy=1 } END { exit !busy }'
 }
 
 public_ip() {
@@ -658,8 +661,17 @@ verify_release_digest() {
 
 # 中文 -> 英文短语表。必须按「长词在前」排，否则「不支持」会被「支持」先拆开。
 # 不带 declare：本文件是在 load_libs() 函数内被 source 的，显式 declare 会创建
-# 局部变量，函数返回后数组就丢了（同一个坑 scanner.sh 的 XHY_TFO_CACHE 踩过）。
+# 局部变量，函数返回后数组就丢了。
 XHY_T_ZH=(
+    "从同地区候选中选择（最多 3 个）"
+    "已固定的站点或同地区候选"
+    "同地区候选（按握手耗时列出前 3 个，可选替换节点）"
+    "选择编号（回车取消）"
+    "未由 xhy 管理，strict 会中断服务。请使用 safe"
+    "优先使用自己管理的 HTTPS 站点。与 REALITY 同机时请使用独立端口，避免回环。"
+    "xhy scan 只复核本机目标和地区名单，不扫描网段。"
+    "没有可用候选，请用 xhy target 指定地区或自有站点"
+    "已被占用"
     "  xhy lang auto  自动判定（默认；VNC 控制台英文 / SSH 中文）"
     "菜单 1 / 2 的地域名单也可选择「只要 TFO」：逐站实测，不支持的不兜底；"
     "该选择会保存，之后新建节点继续沿用。大网站不等于支持 TFO，以实测为准。"
@@ -676,52 +688,52 @@ XHY_T_ZH=(
     "nstat 缺失且 /proc/net/netstat 不可读（apk add iproute2）"
     "net.ipv4.tcp_fastopen=%s，客户端位没开（需 1 或 3）"
     "curl 缺失"
-    "扫描范围默认是本机公网 IP 所在 /24；无合格站点、或强制 TFO 时没找到支持 TFO 的站，会自动扩到 /21 再扫一次" "根分区余量不足 200 MB：盘满会让 sshd 写不了会话文件、SSH 直接连不上。先跑 xhy clean" "当前网段内没有支持被动 TFO 的候选（每个站点后已标注 TFO 结果）；将自动扩大到 /21 再扫一次"
+    "根分区余量不足 200 MB：盘满会让 sshd 写不了会话文件、SSH 直接连不上。先跑 xhy clean"
     "安装完成。现在可用 xhy add reality 添加第一个节点，或直接输入 xhy 打开菜单。" "  xhy lang en    强制英文（纯 ASCII；云 VNC 控制台中文是小方块时用）" "已按新的端口 / SNI 重签 Hysteria2 证书，客户端的 pinSHA256 需要更新"
     "节点参数已写入但未生效，可用 xhy snapshots + xhy rollback 回退" "TFO 只省首连 1 个 RTT，伪装站又不承载正常代理流量，不值得为它牺牲站点质量。" "  单次强制：XHY_LANG=en xhy  或  XHY_ASCII=1 xhy"
-    "当前没有 REALITY 节点，新伪装站已记为默认 target，下次新建节点会用" "现在用 xhy add reality 添加第一个节点，或输入 xhy 打开菜单" "缓存里没有支持被动 TFO 的站点；自动扩大网段再扫一次（不重复扫同一 /24）"
+    "当前没有 REALITY 节点" "现在用 xhy add reality 添加第一个节点，或输入 xhy 打开菜单"
     "  xhy lang auto  按终端 / locale 自动判定（默认）" "TFO auto/on/off（auto = 按新 target 重新探测）" "  10) 防火墙                11) BBR / 内核"
-    "  12) 服务管理              13) Xray 版本通道" "1) 自动扫描本机机房网段，选最优站点（推荐；有缓存直接复用，不重复扫）" "磁盘余量不足 120 MB，跳过自动回滚副本（换版失败需手动重装旧版本）"
+    "  12) 服务管理              13) Xray 版本通道" "磁盘余量不足 120 MB，跳过自动回滚副本（换版失败需手动重装旧版本）"
     "backup / restore / clean（清理旧备份释放磁盘）" "（safe 模式：SSH 防爆破 + 放行节点端口，不改动现有规则）" "   3) 节点列表               4) 导出分享链接"
-    "本机网段（/24 与同机房 /21）都没有支持被动 TFO 的站点。" "自动扫描没有找到可用站点，可改用 1) 按地区，或 3) 手动指定" "TLS 1.3 / H2 / 无跳转 / 非 CDN（源站直连）"
-    "   1) 添加节点               2) 编辑节点" "  14) 更新                  15) 卸载" "  7) 扫描本机机房网段挑站（可强制 TFO，可替换已有节点）"
-    "是否只选支持 TFO 的伪装站？(y/N，回车=不强制): " "；scanner_pick 会自动扩大到 /21 再扫一次。" "   6) 完整安装 / 重装        7) 环境自检"
+    "TLS 1.3 / H2 / 无跳转 / 非 CDN（源站直连）"
+    "   1) 添加节点               2) 编辑节点" "  14) 更新                  15) 卸载"
+    "是否只选支持 TFO 的伪装站？(y/N，回车=不强制): " "   6) 完整安装 / 重装        7) 环境自检"
     "非交互环境：安装完成，下次直接运行 xhy 即可打开菜单。" "候选伪装站（按质量排序；TFO=目标是否支持被动 TFO）" "选哪个 \[1-%d\]（回车=1，0=自动取最高分）: "
     "只支持 backup / restore / clean" "尚未安装 Xray，请先运行: xhy install" "（未强制 TFO；列表里也可能含支持 TFO 的站点）"
     "   8) 配置（路由/DNS/日志）  9) 伪装站" "shortId（输入 new 重新生成，客户端需同步）" "编辑已有节点；省略参数时列出编号选择（回车=不改）"
     "伪装站 target（IP:端口 或 域名:端口）" "清理旧的核心二进制备份 / 旧快照（小硬盘必用）" "根分区满时 sshd 会连不上、而代理仍在工作；"
-    "每个候选后面都标注「TFO 支持 / 不支持」" "选择地区编号（也可直接输入地区代码，回车取消）" "替换哪些（all / 1,3 / 回车=不换）"
+    "选择地区编号（也可直接输入地区代码，回车取消）" "替换哪些（all / 1,3 / 回车=不换）"
     "磁盘余量不足 120 MB，跳过旧二进制备份（" "（这一步最慢；卡住多半是软件源，见文末提示）" "（下次运行生效；本次可用 XHY_LANG="
     "2) 内置地区库（按 VPS 出口国家匹配）" "SNI（target 是 IP 时必填域名）" "去掉 --require-tfo 按质量选"
-    "伪装站（target / dest）来源：" "  xhy lang zh    强制中文" "里没有支持被动 TFO 的站点，自动扩大到"
+    "伪装站（target / dest）来源：" "  xhy lang zh    强制中文"
     "  2) 指定地区（列出现有地区与候选数）" "Brutal 上行 Mbps（空=不启用）" "Brutal 下行 Mbps（空=不启用）"
     "只有 REALITY 节点有伪装站（当前 " "伪装站（target / dest）来源" "3) 手动指定 target / SNI"
     "xhy check 里有「磁盘余量」一行" "内置地区库（按 VPS 出口国家匹配）" "  已存在的 REALITY 节点："
-    "UUID（输入 new 重新生成）" "伪装模式 string/proxy" "自动扫描本机机房网段，选最优站点"
+    "UUID（输入 new 重新生成）" "伪装模式 string/proxy"
     "脚本本体已就位（本次启动已落地）" "（已按「必须支持 TFO」过滤）" "改为不强制 TFO、按质量重选？"
     "已完成 %s 个节点的伪装站替换" "客户端连接地址(域名或 IP)" "（回车=1，0=自动取最高分）"
-    "前 个候选都不支持被动 TFO" "SNI（改这个会重签自签证书）" "或换 --cidr 网段再试"
+    "前 个候选都不支持被动 TFO" "SNI（改这个会重签自签证书）"
     "可改用 xhy target" "最优伪装站: target=" "固定下来（新建节点直接用）？"
     "没有匹配的编号，未做任何替换" "配置（路由/DNS/日志）" "  16) 备份 / 恢复"
     "保持原 target 不变" "建议套 CDN / 反代" "---- 节点 ----"
     "---- 系统 ----" "---- 维护 ----" "上面每个站点后已标注结果"
     "选择类型 \[3\]: " "直接回车 = 保持原值。" "连接地址（域名或 IP）"
-    "扫描范围默认是本机公网" "扫描完成但没有可用站点" "非 CDN（源站直连）"
-    "安装脚本本体与命令入口" "路径 (回车随机生成)" "缓存里的候选都已失效"
+    "非 CDN（源站直连）"
+    "安装脚本本体与命令入口" "路径 (回车随机生成)"
     "内核网络优化与防火墙" "选择 \[0\]: " "选择 \[1\]: "
     "   5) 删除节点" "当前 target:" "没有新的伪装站可应用"
     "不需要公网入站端口" "完整安装 / 重装" "Xray 版本通道"
     "尚未安装 Xray" "安装服务与开机自启" "渲染配置并启动服务"
-    "每个候选后面都标注" "清理前：根分区剩余" "清理后：根分区剩余"
-    "BBR / 内核" "支持被动 TFO" "无结果会自动扩到"
+    "清理前：根分区剩余" "清理后：根分区剩余"
+    "BBR / 内核" "支持被动 TFO"
     "   0) 退出" "指纹 / TFO" "删除旧二进制备份"
     "删除旧 .bak" "备份 / 恢复" "客户端连接地址"
     "依赖检查与安装" "当前语言 : " "TFO 不支持"
-    "结果已缓存: " "个可用候选（共" "磁盘余量 : "
+    "个可用候选（共" "磁盘余量 : "
     "（根分区剩余）" "删除旧状态快照" "导出分享链接"
-    "内核网络优化" "自动扫描失败" "创建数据目录"
-    "已设置语言为" "TFO 支持" "使用扫描缓存"
-    "扫描伪装站" "结果已缓存" "最优伪装站"
+    "内核网络优化" "创建数据目录"
+    "已设置语言为" "TFO 支持"
+    "最优伪装站"
     "直接建节点" "候选伪装站" "按质量排序"
     "个去重候选" "下载并校验" "安装最新版"
     "配置防火墙" "不写入缓存" "不参与打分"
@@ -729,8 +741,8 @@ XHY_T_ZH=(
     "地区已设为" "将要修改：" "确认应用？"
     "服务管理" "添加节点" "节点列表"
     "删除节点" "环境自检" "版本通道"
-    "重新扫描" "完整安装" "手动指定"
-    "自动扫描" "随机生成" "监听端口"
+    "完整安装" "手动指定"
+    "随机生成" "监听端口"
     "节点类型" "选择类型" "必须支持"
     "现场探测" "再扫一次" "本网段前"
     "没有改动" "防火墙" "伪装站"
@@ -777,6 +789,15 @@ XHY_T_ZH=(
 )
 
 XHY_T_EN=(
+    "Choose from up to 3 regional sites"
+    "Pinned site or local region"
+    "Regional sites (top 3 by TLS time)"
+    "Choose a number (Enter to cancel)"
+    "is unmanaged. Strict mode would block it. Use safe mode."
+    "Prefer your own HTTPS site. Use a separate port on this host to avoid loops."
+    "xhy scan checks existing targets and regional sites. No subnet scan."
+    "No valid sites. Select a region or your own site with xhy target."
+    "already in use"
     "  xhy lang auto  detect (default; VNC console: en / SSH: zh)"
     "Region menus 1 / 2 can also require TFO: probe each site and never fall back to one without it;"
     "The choice is saved for future nodes. Big-name sites do not necessarily support TFO; live probing decides."
@@ -793,52 +814,52 @@ XHY_T_EN=(
     "nstat missing and /proc/net/netstat unreadable (apk add iproute2)"
     "net.ipv4.tcp_fastopen=%s has the client bit off (needs 1 or 3)"
     "curl missing"
-    "Default scan range is this host's /24; with no usable site (or no TFO-capable site when required) it auto-widens to /21 and rescans" "Root filesystem has <200 MB free. A full disk makes sshd unable to write session files, so SSH stops responding while the proxy keeps running. Run xhy clean first" "No TFO-capable candidate in this subnet (each site above is labelled); auto-widening to /21 and rescanning"
+    "Root filesystem has <200 MB free. A full disk makes sshd unable to write session files, so SSH stops responding while the proxy keeps running. Run xhy clean first"
     "Install complete. Run xhy add reality to add the first node, or just xhy for the menu." "  xhy lang en    force English (pure ASCII; use when a cloud VNC shows boxes)" "Hysteria2 cert re-issued for the new port/SNI; update pinSHA256 on clients"
     "Node updated but not active; use xhy snapshots + xhy rollback to revert" "TFO only saves 1 RTT on the first connect and the target carries no proxy traffic; not worth trading site quality for." "  one-shot: XHY_LANG=en xhy   or  XHY_ASCII=1 xhy"
-    "No REALITY node yet; the new site is saved as the default target for the next node" "Now run xhy add reality to add the first node, or just xhy for the menu" "No TFO-capable site in cache; auto-widening the subnet to rescan (not the same /24)"
+    "No REALITY nodes" "Now run xhy add reality to add the first node, or just xhy for the menu"
     "  xhy lang auto  detect from terminal / locale (default)" "TFO auto/on/off (auto = re-probe the new target)" "  10) Firewall              11) BBR / kernel"
-    "  12) Service               13) Xray channel" "1) Auto-scan this datacenter subnet and pick the best site (recommended; cache reused, no rescan)" "Disk free <120 MB, skipping the rollback copy (a failed switch needs a manual reinstall)"
+    "  12) Service               13) Xray channel" "Disk free <120 MB, skipping the rollback copy (a failed switch needs a manual reinstall)"
     "backup / restore / clean (free disk space)" " (safe mode: SSH brute-force guard + allow node ports, no changes to existing rules)" "   3) List nodes             4) Export links"
-    "No passive-TFO site in this subnet (/24) or the same rack (/21)." "Scan found no usable site; use 1) by region or 3) specify manually" "TLS 1.3 / H2 / no redirect / not CDN (origin direct)"
-    "   1) Add node               2) Edit node" "  14) Update                15) Uninstall" "  7) Scan this rack's subnet (optional TFO, optional node retarget)"
-    "Only TFO-capable sites? (y/N, Enter = no): " "; scanner_pick auto-widens to /21 and rescans." "   6) Full install           7) Self check"
+    "TLS 1.3 / H2 / no redirect / not CDN (origin direct)"
+    "   1) Add node               2) Edit node" "  14) Update                15) Uninstall"
+    "Only TFO-capable sites? (y/N, Enter = no): " "   6) Full install           7) Self check"
     "Non-interactive shell: install complete, run xhy later to open the menu." "Candidate sites (by quality; TFO = target supports passive TFO)" "Pick [1-%d] (Enter=1, 0=best score): "
     "Only backup / restore / clean" "Xray is not installed, run: xhy install" " (TFO not required; the list may still contain TFO sites)"
     "   8) Config (routing/DNS)   9) Camouflage site" "shortId (type new to regenerate; clients must update)" "Edit a node; no args = pick by number (Enter = keep)"
     "Target site (IP:port or domain:port)" "Drop old core backups / snapshots (needed on small disks)" "A full root fs makes sshd unreachable while the proxy keeps working; "
-    "each candidate is labelled TFO: yes / no" "Region number (or code, Enter = cancel)" "Replace which (all / 1,3 / Enter = none)"
+    "Region number (or code, Enter = cancel)" "Replace which (all / 1,3 / Enter = none)"
     "Disk free <120 MB, skipping the core backup (" " (this is the slowest step; stalls are usually the package mirror)" " (effective next run; use XHY_LANG="
     "2) Built-in region library (match VPS egress country)" "SNI (required when target is an IP)" "drop --require-tfo to pick by quality"
-    "Camouflage site (target / dest) source:" "  xhy lang zh    force Chinese" " has no TFO-capable site, auto-widening to "
+    "Camouflage site (target / dest) source:" "  xhy lang zh    force Chinese"
     "  2) Pick a region (shows regions and candidate counts)" "Brutal up Mbps (empty = off)" "Brutal down Mbps (empty = off)"
     "Only REALITY nodes have a target site (current " "Camouflage site (target / dest) source" "3) Specify target / SNI manually"
     "xhy check shows the free-space line" "Built-in region library (match VPS egress country)" "  Existing REALITY nodes:"
-    "UUID (type new to regenerate)" "Masquerade mode string/proxy" "Auto-scan this datacenter subnet and pick the best site"
+    "UUID (type new to regenerate)" "Masquerade mode string/proxy"
     "Script and command entry already installed (this run)" " (filtered: TFO required)" "Retry without requiring TFO (pick by quality)? "
     "%s node(s) retargeted" "Client address (domain or IP)" "(Enter=1, 0=best score)"
-    "no TFO-capable candidates" "SNI (changing it re-issues the self-signed cert)" "or try another --cidr subnet"
+    "no TFO-capable candidates" "SNI (changing it re-issues the self-signed cert)"
     "fall back to xhy target" "Best camouflage site: target=" "Pin it (new nodes use it)? "
     "No matching number; nothing replaced" "Config (routing/DNS/log)" "  16) Backup / restore"
     "Keeping the current target" "put it behind a CDN / reverse proxy" "---- Nodes ----"
     "---- System ----" "---- Maintenance ----" "each site above is labelled"
     "Select type [3]: " "Press Enter to keep the current value." "Client address (domain or IP)"
-    "Default scan range is the public" "Scan finished but no usable site" "not CDN (origin direct)"
-    "Install script and command entry" "Path (Enter = random)" "all cached candidates are stale"
+    "not CDN (origin direct)"
+    "Install script and command entry" "Path (Enter = random)"
     "Kernel network tuning and firewall" "Select [0]: " "Select [1]: "
     "   5) Delete node" "Current target: " "No new camouflage site to apply"
     "no public inbound port needed" "Full install / reinstall" "Xray version channel"
     "Xray is not installed" "Install service and enable at boot" "Render config and start service"
-    "each candidate is labelled with" "Before: root filesystem free" "After: root filesystem free"
-    "BBR / kernel" "supports passive TFO" "auto-widens to"
+    "Before: root filesystem free" "After: root filesystem free"
+    "BBR / kernel" "supports passive TFO"
     "   0) Exit" "Fingerprint / TFO" "Removed old core backups: "
     "Removed old .bak files: " "Backup / restore" "Client address"
     "Dependency check and install" "Language : " "TFO: no"
-    "Results cached: " " usable candidates (of " "Disk free : "
+    " usable candidates (of " "Disk free : "
     " (root filesystem)" "Removed old snapshots: " "Export share links"
-    "kernel network tuning" "Auto-scan failed" "Create data directories"
-    "Language set to" "TFO: yes" "Using scan cache"
-    "Scan camouflage sites" "Results cached" "Best camouflage site"
+    "kernel network tuning" "Create data directories"
+    "Language set to" "TFO: yes"
+    "Best camouflage site"
     "Create a node now" "Candidate sites" "sorted by quality"
     "unique candidates" "Download and verify" "Install latest"
     "Configure firewall" "not written to cache" "not part of the score"
@@ -846,8 +867,8 @@ XHY_T_EN=(
     "Region set to" "Changes to apply:" "Apply these changes? "
     "Service control" "Add node" "List nodes"
     "Delete node" "Environment check" "version channel"
-    "Rescanning" "full install" "specify manually"
-    "auto scan" "random" "Listen port"
+    "full install" "specify manually"
+    "random" "Listen port"
     "Node type" "Select type" "must support"
     "live probe" " and rescanning" "Among the first "
     "No changes" "Firewall" "camouflage site"
@@ -1075,7 +1096,7 @@ xhy_lang_banner() {
 # --tfo auto|on|off：auto 跟随伪装站（默认），on/off 由用户强制覆盖。
 # 判定结果写进节点 env 的 TFO 字段并随节点持久保存，重建配置不会重复探测。
 #
-# ⚠️ **扫描不把 TFO 纳入打分或筛选**（见 lib/scanner.sh 的 scanner_score 注释）：
+# 候选按握手时间排序。只有显式要求 TFO 才过滤。
 # 伪装站不承载正常代理流量（REALITY 只把未认证探测转发过去），它的带宽/延迟
 # 不影响代理上网速度；为凑 TFO 去缩小候选池，反而会削弱抗探测可信度，
 # 换来的只是首连省 1 RTT。先按质量选最优站，再读它的 TFO 能力决定我们开不开。
@@ -1322,6 +1343,18 @@ detect_platform() {
 # remotely is the single most common way to lock oneself out of a VPS.
 detect_ssh_port() {
     local p="" f
+    XHY_SSH_EFFECTIVE=""
+    if have_cmd sshd; then
+        XHY_SSH_EFFECTIVE="$(sshd -T 2>/dev/null | awk '
+            $1 ~ /^(port|permitrootlogin|pubkeyauthentication|passwordauthentication|kbdinteractiveauthentication)$/ {print $1,$2}
+        ')" || XHY_SSH_EFFECTIVE=""
+        p="$(awk '$1=="port" {print $2; exit}' <<<"$XHY_SSH_EFFECTIVE")"
+    fi
+    # 远程执行时优先保住当前实际接入端口（包括多端口及 socket activation）。
+    if [[ "${SSH_CONNECTION:-}" =~ [[:space:]]([0-9]+)$ ]]; then
+        p="${BASH_REMATCH[1]}"
+    fi
+    if [[ "$p" =~ ^[1-9][0-9]{0,4}$ ]] && valid_port "$p"; then XHY_SSH_PORT="$p"; return 0; fi
     for f in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
         [[ -r "$f" ]] || continue
         # 每个 grep 都可能无匹配（Alpine 出厂 sshd_config 全是注释行）；
@@ -1447,6 +1480,35 @@ platform_summary() {
     printf 'Init     : %s\n' "$XHY_INIT"
     printf '架构     : %s (Xray asset: Xray-linux-%s.zip)\n' "$(uname -m)" "$XHY_ARCH"
     printf 'SSH 端口 : %s (只读，脚本不会修改 sshd_config)\n' "$XHY_SSH_PORT"
+}
+
+# 只输出白名单字段。sshd -T 是全局配置，不能据此推断 Match 下每个用户的认证结果。
+host_summary() {
+    local swap_info
+    if [[ -n "${XHY_SSH_EFFECTIVE:-}" ]]; then
+        awk 'BEGIN {printf "sshd -T  :"} {printf " %s=%s",$1,$2} END {print ""}' <<<"$XHY_SSH_EFFECTIVE"
+    else
+        printf 'sshd -T  : N/A\n'
+    fi
+    if [[ -r /proc/meminfo ]]; then
+        awk '/^MemTotal:/ {t=$2} /^MemAvailable:/ {a=$2}
+             END {printf "RAM (MiB): %d / %d available\n",a/1024,t/1024}' /proc/meminfo
+    fi
+    if [[ -r /proc/swaps ]]; then
+        swap_info="$(awk 'NR>1 {if ($1 ~ /^\/dev\/zram/) z+=$3; else d+=$3}
+            END {printf "disk=%d MiB zram=%d MiB",(d+512)/1024,(z+512)/1024}' /proc/swaps)"
+        printf 'Swap     : %s swappiness=%s\n' "$swap_info" "$(sysctl -n vm.swappiness 2>/dev/null || echo '?')"
+    fi
+    printf 'Time zone: %s\n' "$(date '+%Z %z')"
+    printf '/tmp     : %s MiB free\n' "$(disk_free_mb /tmp)"
+    if [[ "$XHY_DISTRO" == alpine ]]; then
+        printf 'Storage  : /var/log %s, /var/cache/apk %s\n' \
+            "$(human_kb "$(file_kb /var/log)")" "$(human_kb "$(file_kb /var/cache/apk)")"
+    fi
+    local p
+    for p in 8443 8444; do
+        if port_busy "$p" udp; then printf 'UDP/%s : LISTEN\n' "$p"; fi
+    done
 }
 
 # ===================== lib/core.sh =====================
@@ -2478,6 +2540,17 @@ _fw_snapshot() {
 firewall_apply() {
     local mode="${1:-$(state_get FIREWALL_MODE safe)}" quiet="${2:-}" guard
     have_cmd iptables || { warn "未安装 iptables，跳过防火墙配置"; return 1; }
+    # strict 最后会丢弃未登记的 UDP。原生 Hysteria 独立运行，不能替它开放或切断端口。
+    if [[ "$mode" == strict ]]; then
+        local p registered
+        registered="$(firewall_udp_ports)"
+        for p in 8443 8444; do
+            if port_busy "$p" udp && ! grep -qx "$p" <<<"$registered"; then
+                err "UDP/$p 未由 xhy 管理，strict 会中断服务。请使用 safe"
+                return 1
+            fi
+        done
+    fi
     guard="$(state_get SSH_GUARD on)"
     install -d -m 0700 "$XHY_BACKUP"
     # 空规则不值一份快照：`iptables -F` 之后存下来的是两百多字节的空表，还会按
@@ -2604,7 +2677,11 @@ targets_tsv() {
 }
 
 target_rows() {
-    targets_ensure || die "找不到伪装站数据文件: $TARGETS_FILE"
+    # 查询命令在新装前也可直接读内嵌表，不创建运行目录。
+    if [[ ! -s "$TARGETS_FILE" ]]; then
+        targets_tsv | grep -vE '^[[:space:]]*(#|$)'
+        return
+    fi
     [[ -r "$TARGETS_FILE" ]] || die "找不到伪装站数据文件: $TARGETS_FILE"
     # Strip any UTF-8 BOM *before* filtering: a BOM keeps the leading "#" from
     # matching the comment filter, and the header line would then be listed as a
@@ -2635,216 +2712,105 @@ target_help() {
   serverNames    Xray 配置字段，= 允许的 SNI 白名单，一般写一个域名。
                  它必须被 target 的证书覆盖，否则回落握手证书对不上，一眼假。
 
-  ---- 为什么有时要「IP 和域名分开填」----
-  站点挂 CDN 时，域名解析到的是 CDN 边缘 IP。此时 dest 若也写域名，REALITY
-  就是在替 CDN 做转发，特征不像源站。正确做法：dest 写源站 IP、SNI 仍写域名，
-  握手特征与真实站点一致。例：
-      target=47.88.102.65:443   SNI=www.easeus.com
-  校验会带 --resolve 打这个 IP，验证证书确实覆盖该域名、且没有 CDN 头。
+  优先使用自己管理的 HTTPS 站点。与 REALITY 同机时请使用独立端口，避免回环。
+  xhy scan 只复核本机目标和地区名单，不扫描网段。
 
   ---- TFO 与伪装站 ----
   TFO（TCP Fast Open）是 TCP 层的 0-RTT 特性。Xray 的 tcpFastOpen 实测确实
   生效，但我们只在伪装站也支持时才开（xhy add reality 默认 --tfo auto）：
   目标不支持却开，探测者发一个带 cookiereq 的 SYN 就会看到我们回了
   tfo cookie、真实站点没回，一眼可区分。--tfo on / off 可强制覆盖。
-  伪装站不承载正常代理流量，它的带宽和延迟不影响代理上网速度，所以 scan
-  不把 TFO 纳入打分 —— 先按质量选最优站，再读它的能力。
-  scan 的每个候选后面都会标注「TFO 支持 / 不支持」；--require-tfo 只留支持的，
-  探测不了或明确不支持都按「不支持」显示（决策上一律关，不做模糊态）。
-  --require-tfo 在 /24（或缓存）里没找到时，会自动扩到同机房 /21 再扫一次；
-  扩的是不同网段，不会把同一个 /24 白扫两遍。
   菜单 1 / 2 的地域名单也可选择「只要 TFO」：逐站实测，不支持的不兜底；
   该选择会保存，之后新建节点继续沿用。大网站不等于支持 TFO，以实测为准。
 EOF
 }
 
-# Verify a candidate really speaks TLS 1.3 + HTTP/2, does not redirect and is
-# not sitting behind a CDN. Xray itself warns that a CDN-fronted target turns
-# the node into an open port forwarder.
-#
-# $1 = target（IP 或域名，可带 :port），$2 = SNI（可省，省则等于 target 的域名部分）。
-# target 是 IP 时必须给 SNI：校验会用 --resolve 把 SNI 域名钉到该 IP 上，
-# 测的就是「真实回落到这台源站」的效果，而不是公共 DNS 解析出的 CDN 边缘。
-# $3 = 可选的 TFO 标记（如「支持」/「不支持」），由扫描模块现场探测后传入，
-#      追加在 [ok] 校验行末尾，让每个候选后面都能看到它是否支持被动 TFO。
-#      其它调用方（xhy target 手动校验 / pick_target）不传，输出保持原样。
+# 一次直连同时检查实际目标、SNI 证书、TLS 版本和 H2，避免两个请求命中不同主机。
+# 返回成功时 TARGET_TLS_MS 供地区名单排序。响应头只能提示 CDN，不能证明是源站。
 target_validate() {
-    local host="$1" sni="${2:-}" tfo_tag="${3:-}" tls_out="" hdr="" rc=0 probe="" use_openssl=0
-    [[ -n "$host" ]] || return 1
-    host="${host%%:*}"
+    local target="$1" host="${1%%:*}" port=443 sni="${2:-${1%%:*}}" hdr elapsed
+    TARGET_TLS_MS=""
+    [[ "$target" == *:* ]] && port="${target#*:}"
+    if [[ ! "$host" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ || ! "$port" =~ ^[1-9][0-9]{0,4}$ ]] || ! valid_port "$port"; then
+        warn "Invalid target: $target"; return 1
+    fi
+    if [[ ! "$sni" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || is_ip_literal "$sni"; then
+        warn "Invalid SNI: $sni"; return 1
+    fi
+    if ! hdr="$(curl -q --noproxy '*' -sSI --tlsv1.3 --tls-max 1.3 --http2 \
+            --connect-timeout 4 -m 8 --connect-to "$sni:$port:$host:$port" \
+            -w '%{time_appconnect}' "https://$sni:$port/" 2>/dev/null)"; then
+        warn "$target ($sni): TLS 1.3 / HTTPS failed"; return 1
+    fi
+    elapsed="${hdr##*$'\n'}"
+    hdr="${hdr//$'\r'/}"
+    if ! grep -qE '^HTTP/2 2[0-9]{2}( |$)' <<<"$hdr" || grep -qi '^location:' <<<"$hdr"; then
+        warn "$target ($sni): HTTP/2 2xx required, no redirects"; return 1
+    fi
+    if grep -qiE '^(cf-ray|cf-cache-status|x-cache|via|x-amz-cf-id|x-akamai[^:]*|akamai-grn|x-served-by):|^server:.*(cloudflare|akamai|cloudfront|fastly)' <<<"$hdr"; then
+        warn "$target ($sni): CDN header"; return 1
+    fi
+    [[ "$elapsed" =~ ^[0-9]+[.][0-9]+$ ]] || return 1
+    TARGET_TLS_MS="$(LC_ALL=C awk -v t="$elapsed" 'BEGIN {printf "%.0f", t*1000}')"
+    ok "$target ($sni): TLS 1.3 / H2 / 2xx / ${TARGET_TLS_MS} ms"
+}
 
-    if is_ip_literal "$host"; then
-        if [[ -z "$sni" ]]; then
-            warn "  $host : target 是 IP，必须同时指定 SNI 域名（否则回落到该 IP 时证书对不上）"
-            return 1
-        fi
-        probe="$sni"; use_openssl=1
-    else
-        probe="${sni:-$host}"
-        if [[ "$probe" != "$host" ]]; then use_openssl=1; fi
-    fi
+# 只读取校验所需字段，避免将私钥、密码带到调试输出。
+current_targets() {
+    local f
+    while IFS= read -r f; do
+        awk -F= '
+            $1=="SECURITY" {sec=$2}
+            $1=="TARGET" {target=$2}
+            $1=="SNI" {sni=$2}
+            END {
+                gsub(/"/,"",sec); gsub(/"/,"",target); gsub(/"/,"",sni)
+                if (sec=="reality") print target, sni, "current"
+            }' "$f"
+    done < <(node_env_files)
+}
 
-    if [[ -x "$XRAY_BIN" ]] && (( use_openssl == 0 )); then
-        if XRAY_LOCATION_ASSET="$XRAY_ASSET" \
-                "$XRAY_BIN" tls ping "${host}:443" >/tmp/xhy-tlsping.$$ 2>&1; then
-            tls_out="$(cat /tmp/xhy-tlsping.$$)"
-        fi
-    else
-        tls_out="$(printf 'Q' | openssl s_client -connect "${host}:443" \
-            -servername "$probe" -tls1_3 2>/dev/null \
-            | grep -iE 'Protocol|Cipher' | head -5 || true)"
-    fi
-    rm -f "/tmp/xhy-tlsping.$$"
-
-    if [[ -n "$tls_out" ]] && ! grep -qiE 'TLS ?v?1\.3|TLS_AES|TLS_CHACHA' <<<"$tls_out"; then
-        warn "  $probe : 未确认 TLS 1.3"; rc=1
-    fi
-
-    if (( use_openssl == 1 )) && is_ip_literal "$host"; then
-        hdr="$(curl -sS -I --http2 -m 12 --resolve "${probe}:443:${host}" \
-            "https://${probe}/" 2>/dev/null | tr -d '\r' || true)"
-    else
-        hdr="$(curl -sS -I --http2 -m 12 "https://${probe}/" 2>/dev/null | tr -d '\r' || true)"
-    fi
-    if [[ -z "$hdr" ]]; then
-        if is_ip_literal "$host"; then
-            warn "  ${probe} @ ${host} : 无法建立 HTTPS 连接（该 IP 的证书不覆盖此 SNI，或源站不服务该域名）"
-        else
-            warn "  ${probe} : 无法建立 HTTPS 连接"
-        fi
-        return 1
-    fi
-    grep -qiE '^HTTP/2( |$)' <<<"$hdr" || { warn "  ${probe} : 不支持 HTTP/2"; rc=1; }
-    if grep -qiE '^location:' <<<"$hdr"; then
-        warn "  ${probe} : 会重定向，不适合作为 target"; rc=1
-    fi
-    if grep -qiE '^(cf-ray|cf-cache-status|x-cache|via):|^server:[[:space:]]*cloudflare' <<<"$hdr"; then
-        warn "  ${probe} : 位于 CDN 之后，不推荐作为 REALITY target"; rc=1
-    fi
-    if (( rc == 0 )); then
-        local suffix=""
-        if [[ -n "$tfo_tag" ]]; then suffix=" / TFO ${tfo_tag}"; fi
-        if is_ip_literal "$host"; then
-            ok "  ${probe} @ ${host} : TLS 1.3 / H2 / 无跳转 / 非 CDN（源站直连）${suffix}"
-        else
-            ok "  ${probe} : TLS 1.3 / H2 / 无跳转 / 非 CDN${suffix}"
-        fi
-    fi
+target_check_current() {
+    local tgt sni label count=0 rc=0
+    while read -r tgt sni label; do
+        count=$((count+1))
+        if [[ "$label" != current ]] || ! target_validate "$tgt" "$sni"; then rc=1; fi
+    done < <(current_targets)
+    (( count )) || { warn "No REALITY nodes"; return 1; }
     return "$rc"
 }
 
 target_region() { state_get TARGET_REGION "auto"; }
 
-# Echo "<target> <sni> <label>". Resolution order:
-#   1) explicit custom target from state
-#   2) best entry of a still-valid scan cache (same datacenter, already verified)
-#   3) region chosen by the admin
-#   4) auto: match the VPS egress country code
+# 固定站点优先，失效时停止，避免静默改变客户端 SNI。
 pick_target() {
-    local region candidate="" cc="" line r c label tgt sni
-    local custom_t custom_s sbest dest port
-    local require="${1:-$(state_get TARGET_REQUIRE_TFO 0)}"
-    [[ "$require" == "1" ]] || require=0
-    custom_t="$(state_get TARGET_CUSTOM '')"
-    custom_s="$(state_get TARGET_SNI '')"
-    if [[ -n "$custom_t" ]]; then
-        printf '%s %s %s\n' "$custom_t" "${custom_s:-${custom_t%%:*}}" "custom"
+    local require="${1:-$(state_get TARGET_REQUIRE_TFO 0)}" tgt sni
+    tgt="$(state_get TARGET_CUSTOM '')"
+    if [[ -n "$tgt" ]]; then
+        [[ "$tgt" == *:* ]] || tgt="$tgt:443"
+        sni="$(state_get TARGET_SNI '')"
+        sni="${sni:-${tgt%%:*}}"
+        target_validate "$tgt" "$sni" >&2 || return 1
+        printf '%s %s custom\n' "$tgt" "$sni"
         return 0
     fi
-
-    # 扫描缓存优先：同机房的真实源站比全球静态表更贴合，而且已经验过一次。
-    # XHY_SKIP_SCAN_CACHE=1 可绕过（排查问题时用）。
-    # 强制 TFO 的地域选站必须真的读地域名单并逐站探测；扫描缓存的「最优站」
-    # 不带这个过滤语义，不能抢在前面直接返回。
-    if (( require == 0 )) && [[ "${XHY_SKIP_SCAN_CACHE:-0}" != "1" ]] && declare -F scanner_cache_valid >/dev/null; then
-        if scanner_cache_valid; then
-            if sbest="$(scanner_cache_pick_valid)"; then
-                printf '%s\n' "$sbest"
-                return 0
-            fi
-            warn "扫描缓存中的候选当前都不可用，回退到内置地区库" >&2
-        fi
-    fi
-
-    region="$(target_region)"
-    if [[ "$region" == "auto" ]]; then
-        cc="$(public_country)"
-        # All diagnostics MUST go to stderr: stdout is the machine-readable
-        # "<target> <sni> <label>" triple consumed by the caller.
-        info "VPS 出口国家: ${cc:-未知}，按地区匹配伪装站" >&2
-        line="$(target_rows | awk -F'|' -v c="${cc:-__}" 'tolower($2)==tolower(c) {print; exit}')"
-        region="$(printf '%s' "$line" | cut -d'|' -f1)"
-        [[ -z "$region" ]] && region="other"
-    fi
-
-    if (( require == 1 )) && ! tfo_probe_ready; then
-        warn "本机不具备被动 TFO 探测能力：$(tfo_probe_blocker)" >&2
-        return 1
-    fi
-
-    # Two passes: the region's own candidates first, then the generic
-    # auto/other fallbacks. A single pass let the `auto` row (line 1 of the
-    # table) win over every region-specific entry, because it is validated
-    # first and the loop returns on the first success.
-    local pass found=""
-    for pass in 1 2; do
-        while IFS='|' read -r r c label tgt sni; do
-            [[ -z "$tgt" ]] && continue
-            if (( pass == 1 )); then
-                [[ "$r" == "$region" ]] || continue
-            else
-                [[ "$r" == "auto" || "$r" == "other" ]] || continue
-            fi
-            if target_validate "$tgt" "${sni:-${tgt%%:*}}" >&2; then
-                if (( require == 1 )); then
-                    dest="${tgt%%:*}"; port="${tgt##*:}"
-                    [[ "$tgt" == *:* ]] || port=443
-                    if target_tfo_detect "$dest" "$port" "${sni:-${tgt%%:*}}"; then
-                        ok "  ${sni:-${tgt%%:*}} : TFO 支持" >&2
-                    else
-                        info "  ${sni:-${tgt%%:*}} : TFO 不支持（跳过）" >&2
-                        continue
-                    fi
-                fi
-                found="$tgt|${sni:-${tgt%%:*}}|$label"
-                break
-            fi
-            # 强制 TFO 时绝不把「校验失败或 TFO 不支持」的站当兜底返回。
-            (( require == 0 )) && [[ -z "$candidate" ]] && candidate="$tgt|${sni:-${tgt%%:*}}|$label"
-        done < <(target_rows)
-        [[ -n "$found" ]] && break
-    done
-
-    if [[ -n "$found" ]]; then
-        printf '%s\n' "${found//|/ }"
-        return 0
-    fi
-    if (( require == 1 )); then
-        warn "地域名单里没有通过校验且支持被动 TFO 的站点。" >&2
-        return 1
-    fi
-    if [[ -n "$candidate" ]]; then
-        warn "该地区候选均未通过完整校验，回退使用第一个（请自行确认可用性）" >&2
-        printf '%s\n' "${candidate//|/ }"
-        return 0
-    fi
-    die "没有可用的伪装站候选，请用 xhy target custom <域名> 手动指定。"
+    scanner_pick "$require"
 }
 
 # 菜单 1 / 2 共用的地域选站流程。TFO 选择随结果保存，之后新建节点仍沿用，
 # 避免菜单里选中了 TFO 站，真正建节点时却又按质量选到别的站。
 target_region_pick_flow() {
-    local require=0 picked=""
+    local require=0 picked="" region="${1:-$(target_region)}"
     if confirm "是否只选支持 TFO 的伪装站？（不强制则按质量选）" "n"; then
         require=1
     fi
-    if picked="$(pick_target "$require")"; then
+    if picked="$(scanner_pick "$require" first "$region")"; then
         state_set TARGET_REQUIRE_TFO "$require"
         printf '%s\n' "$picked"
         return 0
     fi
     if (( require == 1 )) && confirm "改为不强制 TFO、按质量重选？" "y"; then
-        if picked="$(pick_target 0)"; then
+        if picked="$(scanner_pick 0 first "$region")"; then
             state_set TARGET_REQUIRE_TFO 0
             printf '%s\n' "$picked"
             return 0
@@ -2854,7 +2820,7 @@ target_region_pick_flow() {
 }
 
 target_show() {
-    local t s cache
+    local t s
     t="$(state_get TARGET_CUSTOM '')"
     s="$(state_get TARGET_SNI '')"
     printf '地区     : %s (可选: %s)\n' "$(target_region)" "$(target_list_regions)"
@@ -2868,22 +2834,12 @@ target_show() {
             printf 'TFO 筛选 : 不强制（按质量选）\n'
         fi
     fi
-    if declare -F scanner_cache_count >/dev/null && [[ -s "$SCANNER_CACHE" ]]; then
-        cache="$(scanner_cache_count) 个候选 / $(scanner_cache_age_h) 小时前"
-        if scanner_cache_valid; then
-            printf '扫描缓存 : %s（有效，建节点时优先采用）\n' "$cache"
-        else
-            printf '扫描缓存 : %s（已过期，选项 8 可查看/清除）\n' "$cache"
-        fi
-    else
-        printf '扫描缓存 : 无（选项 7 自动扫描本机机房网段）\n'
-    fi
 }
 
 # 「指定地区」不该让人背地区代码：列出序号 / 地区 / 国家 / 候选数 / 首个候选。
 target_region_table() {
     target_rows | awk -F'|' '
-        NF >= 4 && $1 != "" {
+        NF >= 4 && $1 != "" && $1 != "auto" {
             n[$1]++
             if (!($1 in first)) { first[$1] = $4; cc[$1] = $2 }
         }
@@ -2891,52 +2847,20 @@ target_region_table() {
     ' | sort
 }
 
-# 扫描 → 选出候选 → 可选固定为默认 target → 可选套用到已有 REALITY 节点。
-# require_tfo=1 时，若 /24 与同机房 /21 都没有支持被动 TFO 的站点，问一次
-# 是否改成不强制重选：支持被动 TFO 的站本来就少，把「扫不到」变成一次选择，
-# 而不是让用户回到菜单再猜该去掉哪个开关。
+# 仅在用户选定编号后才提供保存、替换选项。
 target_scan_flow() {
-    local require="${1:-0}" refresh="${2:-0}"
-    local -a args=() plain=()
-    local sp st ss a
-    (( refresh == 1 )) && args+=(--refresh)
-    (( require == 1 )) && args+=(--require-tfo)
-
-    if sp="$(scanner_pick ${args[@]+"${args[@]}"})"; then
-        read -r st ss _ <<<"$sp"
-        ok "最优站点: target=$st SNI=$ss"
-        if confirm "固定为当前 target（新建节点直接使用）？" "y"; then
-            state_set TARGET_CUSTOM "$st"; state_set TARGET_SNI "$ss"; state_set TARGET_REQUIRE_TFO 0
-            ok "已固定 target=$st SNI=$ss"
-        fi
-        node_retarget_menu "$st" "$ss"
-        return 0
+    local require="${1:-0}" sp st ss
+    sp="$(scanner_pick "$require" choose)" || return 1
+    read -r st ss _ <<<"$sp"
+    if confirm "固定为当前 target（新建节点直接使用）？" "n"; then
+        state_set TARGET_CUSTOM "$st"; state_set TARGET_SNI "$ss"; state_set TARGET_REQUIRE_TFO 0
+        ok "已固定 target=$st SNI=$ss"
     fi
-
-    if (( require == 1 )); then
-        warn "本机网段（/24 与同机房 /21）都没有支持被动 TFO 的站点。"
-        info "TFO 只省首连 1 个 RTT，伪装站又不承载正常代理流量，不值得为它牺牲站点质量。"
-        if confirm "改为不强制 TFO、按质量重选？" "y"; then
-            for a in "${args[@]}"; do
-                [[ "$a" == "--require-tfo" ]] || plain+=("$a")
-            done
-            if sp="$(scanner_pick ${plain[@]+"${plain[@]}"})"; then
-                read -r st ss _ <<<"$sp"
-                ok "最优站点: target=$st SNI=$ss"
-                if confirm "固定为当前 target（新建节点直接使用）？" "y"; then
-                    state_set TARGET_CUSTOM "$st"; state_set TARGET_SNI "$ss"; state_set TARGET_REQUIRE_TFO 0
-                    ok "已固定 target=$st SNI=$ss"
-                fi
-                node_retarget_menu "$st" "$ss"
-                return 0
-            fi
-        fi
-    fi
-    warn "自动扫描没有找到可用站点，可改用 1) 按地区，或 3) 手动指定"
-    return 1
+    node_retarget_menu "$st" "$ss"
 }
 
 target_menu() {
+    targets_ensure || return 1
     while true; do
         printf '\n'
         target_show
@@ -2947,14 +2871,13 @@ target_menu() {
   4) 清除自定义设置
   5) 校验指定域名或 IP+SNI
   6) 名词说明（target / dest / SNI / serverNames）
-  7) 扫描本机机房网段挑站（可强制 TFO，可替换已有节点）
-  8) 查看 / 复核 / 清除扫描缓存
+  7) 同地区候选（按握手耗时列出前 3 个，可选替换节点）
   0) 返回
 EOF
         case "$(ask '选择' '0')" in
-            1) state_del TARGET_CUSTOM; state_del TARGET_SNI; state_set TARGET_REGION auto
-               info "已设为自动匹配"
-               if picked="$(target_region_pick_flow)"; then
+            1) if picked="$(target_region_pick_flow auto)"; then
+                   state_del TARGET_CUSTOM; state_del TARGET_SNI; state_set TARGET_REGION auto
+                   info "已设为自动匹配"
                    read -r pt ps pl <<<"$picked"
                    ok "当前 target: $pt SNI=$ps（来源 $pl）"
                fi ;;
@@ -2987,9 +2910,9 @@ EOF
                    fi
                    IFS='|' read -r r c n t <<<"$line"
                fi
-               state_del TARGET_CUSTOM; state_del TARGET_SNI; state_set TARGET_REGION "$r"
-               ok "地区已设为 $r（国家 ${c:--}，$n 个候选）"
-               if picked="$(target_region_pick_flow)"; then
+               if picked="$(target_region_pick_flow "$r")"; then
+                   state_del TARGET_CUSTOM; state_del TARGET_SNI; state_set TARGET_REGION "$r"
+                   ok "地区已设为 $r（国家 ${c:--}，$n 个候选）"
                    read -r pt ps pl <<<"$picked"
                    ok "当前 target: $pt SNI=$ps（来源 $pl）"
                    if confirm "固定下来（新建节点直接用）？" "y"; then
@@ -3014,7 +2937,7 @@ EOF
                    continue
                fi
                s="${s:-${h%%:*}}"
-               target_validate "$h" "$s" || confirm '校验未完全通过，仍要使用？' 'n' || continue
+               target_validate "$h" "$s" || continue
                state_set TARGET_CUSTOM "$h"; state_set TARGET_SNI "$s"; state_set TARGET_REQUIRE_TFO 0
                ok "已固定 target=$h SNI=$s"
                node_retarget_menu "$h" "$s" ;;
@@ -3034,24 +2957,9 @@ EOF
                vs="${vs:-${v%%:*}}"
                target_validate "$v" "$vs" && ok "校验通过" || warn "校验未完全通过（见上面每条原因）" ;;
             6) target_help; ask '按回车继续' '' ;;
-            7) local req=0 ref=0
-               if [[ -s "$SCANNER_CACHE" ]] && scanner_cache_valid; then
-                   if confirm "已有 $(scanner_cache_age_h) 小时前的扫描缓存，重新扫描？" "n"; then
-                       ref=1
-                   fi
-               fi
-               if confirm "是否只选支持 TFO 的伪装站？（不强制则按质量选）" "n"; then
-                   req=1
-               fi
-               target_scan_flow "$req" "$ref" ;;
-            8) local ca
-               ca="$(ask 'list 查看 / verify 复核 / clear 清除' 'list')"
-               case "$ca" in
-                   list)   scanner_cache_show ;;
-                   verify) scanner_cache_verify ;;
-                   clear)  scanner_cache_clear ;;
-                   *)      scanner_cache_show ;;
-               esac ;;
+            7) local req=0
+               if confirm "是否只选支持 TFO 的伪装站？（不强制则按质量选）" "n"; then req=1; fi
+               target_scan_flow "$req" || continue ;;
             0) return 0 ;;
         esac
     done
@@ -3068,708 +2976,63 @@ EOF
 }
 
 # ===================== lib/scanner.sh =====================
-# xray-hy / REALITY 伪装站自动发现（XTLS/RealiTLScanner）+ 结果缓存。
-#
-# 为什么需要它：conf/targets.tsv 是一份全球静态候选表，而最合适的伪装站往往
-# 就在 VPS 自己的机房里 —— 同一个 /24、同一家运营商、TLS 握手个位数毫秒，
-# 而且机架不拆它就一直在。RealiTLScanner 能把一个网段里所有 TLS 1.3 + HTTP/2
-# 的站点列出来；这个模块负责排序、用**真实 SNI** 逐个验证，并把结果缓存下来，
-# 下次建 REALITY 节点不必再扫一遍。
-#
-# 两个容易踩的点，实现里都做了处理：
-#   1. 扫描器看到的是「该 IP 在无 SNI 时给出的默认证书」，CN 可能是 *.example.com。
-#      REALITY 回落时会带 serverNames[0] 去握手，所以必须换成具体域名再用
-#      curl --resolve 验证证书确实覆盖它，否则回落到源站时证书对不上号。
-#   2. 本机 443 上跑的就是 REALITY，扫描会看到「自己回落到 target 的那张证书」，
-#      不排除就会把自己选成 target，流量自我循环。
-#
-# 缓存格式（TSV，前两行是元数据，其余按 score 降序）：
-#   # xray-hy scan-cache 1
-#   # epoch=<unix> at=<iso> cidr=<...> tool=<ver>
-#   score  ip  sni  target  appconnect_ms  http_code  size  issuer  tls  at
-
-SCANNER_REPO="XTLS/RealiTLScanner"
-SCANNER_VER="${SCANNER_VER:-v0.2.3}"
-XHY_TOOLS_DIR="${XHY_TOOLS_DIR:-/usr/local/lib/xray-hy-tools}"
-SCANNER_BIN="${SCANNER_BIN:-$XHY_TOOLS_DIR/RealiTLScanner}"
-SCANNER_CACHE="${SCANNER_CACHE:-$XHY_ETC/scan-cache.tsv}"
-SCANNER_WORK="${SCANNER_WORK:-$XHY_ETC/scan}"
-SCANNER_TTL="${SCANNER_TTL:-604800}"        # 缓存有效期，秒（默认 7 天）
-SCANNER_MAX_VERIFY="${SCANNER_MAX_VERIFY:-48}"
-SCANNER_BUDGET="${SCANNER_BUDGET:-180}"     # 验证阶段总时长上限，秒
-SCANNER_THREADS="${SCANNER_THREADS:-128}"
-SCANNER_TIMEOUT="${SCANNER_TIMEOUT:-4}"
-
-# 下面这些函数的 stdout 会被 `best="$(scanner_pick)"` 捕获，只允许输出最终
-# 三元组 "<target> <sni> <label>"。所有进度/诊断一律走 stderr。
-sc_info() { info "$@" >&2; }
-sc_ok()   { ok   "$@" >&2; }
-
-# ---------------------------------------------------------------------------
-# 二进制获取
-# ---------------------------------------------------------------------------
-
-# 官方只发 linux-amd64 / linux-arm64 两个 Linux 资产。
-scanner_asset() {
-    case "$XHY_ARCH" in
-        64)        printf 'linux-amd64' ;;
-        arm64-v8a) printf 'linux-arm64' ;;
-        *)         return 1 ;;
-    esac
-}
-
-# 能不能跑起来。musl 系统缺 glibc loader 时是 127/not found，不是崩溃。
-scanner_smoke() {
-    local out="" rc=0
-    [[ -x "$SCANNER_BIN" ]] || return 1
-    out="$("$SCANNER_BIN" 2>&1)" || rc=$?
-    (( rc == 127 )) && return 1
-    grep -q -- '-addr' <<<"$out"
-}
-
-scanner_ensure() {
-    local asset tmp rc=0
-    if scanner_smoke; then return 0; fi
-    if ! asset="$(scanner_asset)"; then
-        err "RealiTLScanner 只提供 linux-amd64 / linux-arm64，当前架构 $XHY_ARCH 用不了"
-        err "改用内置地区库: xhy target → 1) 按地区自动匹配，或手动指定 target/SNI"
-        return 1
+# 只复核本机目标和地区列表。伪装站不承载正常代理流量，握手耗时只作同类比较。
+# 不把 TFO 能力纳入打分。显式要求 TFO 时才过滤。
+region_candidates() {
+    local region cc=""
+    region="${1:-$(target_region)}"
+    if [[ "$region" == auto ]]; then
+        current_targets
+        cc="$(public_country)"
+        [[ "$cc" =~ ^[A-Z]{2}$ && "$cc" != XX ]] || return 1
     fi
-    need_root
-    install -d -m 0755 "$XHY_TOOLS_DIR" || return 1
-    tmp="$(mktemp "$XHY_TOOLS_DIR/.rts.XXXXXX")" || return 1
-    sc_info "下载 RealiTLScanner $SCANNER_VER ($asset，约 4 MB)"
-    if ! fetch "https://github.com/${SCANNER_REPO}/releases/download/${SCANNER_VER}/RealiTLScanner-${asset}" "$tmp"; then
-        rm -f "$tmp"
-        err "RealiTLScanner 下载失败。GitHub 不通时只能用内置地区库。"
-        return 1
-    fi
-    if [[ "$(head -c 4 "$tmp" 2>/dev/null)" != $'\x7fELF' ]]; then
-        rm -f "$tmp"
-        err "下载内容不是 ELF 二进制（可能被劫持/重定向），已中止"
-        return 1
-    fi
-    chmod 0755 "$tmp"
-    install -m 0755 "$tmp" "$SCANNER_BIN" || { rm -f "$tmp"; return 1; }
-    rm -f "$tmp"
-
-    if ! scanner_smoke; then
-        # 官方二进制是 glibc 动态链接的；Alpine 是 musl，直接跑会 "not found"。
-        if [[ "$XHY_DISTRO" == "alpine" ]]; then
-            sc_info "RealiTLScanner 需要 glibc 兼容层（Alpine/musl），安装 libc6-compat ..."
-            pkg_install libc6-compat >/dev/null 2>&1 || true
-            if ! scanner_smoke; then
-                pkg_install gcompat >/dev/null 2>&1 || true
-            fi
-        fi
-        if ! scanner_smoke; then
-            err "RealiTLScanner 无法运行（架构或运行库不匹配）：$SCANNER_BIN"
-            err "Alpine 可手工修复: apk add libc6-compat gcompat"
-            return 1
-        fi
-        sc_ok "glibc 兼容层已装好，扫描器可用"
-    fi
-    sc_ok "扫描器就绪: $SCANNER_BIN ($SCANNER_VER)"
+    target_rows | awk -F'|' -v r="$region" -v c="$cc" '
+        $1 != "auto" && (r == "auto" ? toupper($2)==c : $1==r) && $4 != "" {
+            if ($4 !~ /:/) $4=$4 ":443"
+            if (!$5) { $5=$4; sub(/:.*/, "", $5) }
+            print $4, $5, $3
+        }'
 }
 
-# ---------------------------------------------------------------------------
-# 网段推导
-# ---------------------------------------------------------------------------
-
-# cidr_truncate <ipv4> <prefix> —— 把 IP 归到指定前缀的网络地址
-cidr_truncate() {
-    local ip="$1" p="$2"
-    is_ip_literal "$ip" || return 1
-    [[ "$p" =~ ^[0-9]+$ ]] && (( p >= 8 && p <= 32 )) || return 1
-    awk -v ip="$ip" -v p="$p" 'BEGIN {
-        n = split(ip, a, ".")
-        if (n != 4) exit 1
-        v = a[1] * 16777216 + a[2] * 65536 + a[3] * 256 + a[4]
-        block = 2 ^ (32 - p)
-        net = int(v / block) * block
-        printf "%d.%d.%d.%d/%d", int(net / 16777216) % 256, int(net / 65536) % 256, int(net / 256) % 256, net % 256, p
-    }'
-}
-
-# 默认扫本机公网 IP 所在的 /24：同机架、最低延迟、最容易长期存在。
-scanner_default_cidr() {
-    local ip
-    ip="$(public_ip || true)"
-    is_ip_literal "$ip" || return 1
-    cidr_truncate "$ip" 24
-}
-
-# ---------------------------------------------------------------------------
-# 候选过滤与打分（纯函数，离线可测）
-# ---------------------------------------------------------------------------
-
-# CN -> 可用于 SNI 的具体域名（通配符证书给两个猜测，按顺序试）
-scanner_sni_candidates() {
-    local cn="${1,,}" base
-    base="${cn#\*.}"
-    case "$cn" in
-        \*.*) printf '%s %s\n' "www.${base}" "${base}" ;;
-        *)    printf '%s\n' "$base" ;;
-    esac
-}
-
-# 这个 CN 适合当伪装站吗？排除的不是「证书无效」，而是「一眼就是代理/测试环境」。
-scanner_domain_ok() {
-    local d="${1,,}" lab
-    local -a labels=()
-    # 通配符证书的 "*." 是证书属性，不是域名的一部分；去掉后再按标签判断。
-    d="${d#\*.}"
-    [[ -n "$d" ]] || return 1
-    case "$d" in
-        *" "*|*/*|*:*) return 1 ;;
-        *kubernetes*|*ingress*|*localhost*|*example.com|*example.net|*example.org|*invalid) return 1 ;;
-        *.local|*.internal|*.lan|*.test|*.home|*.arpa|*.onion) return 1 ;;
-        # 这类 CN 说明这台机器只是别人的反代/CDN 边缘，拿到的是厂商证书而不是
-        # 站点自己的证书，回落时会露馅。
-        *cloudflare.com|*cloudflare.net|*fastly.net|*akamaiedge.net) return 1 ;;
-    esac
-    [[ "$d" == *.* ]] || return 1
-    IFS='.' read -r -a labels <<<"$d"
-    (( ${#labels[@]} >= 2 )) || return 1
-    for lab in "${labels[@]}"; do
-        [[ "$lab" =~ ^[a-z0-9-]+$ ]] || return 1
-        case "$lab" in
-            api|vpn|proxy|proxies|sub|subs|subscribe|subscription|node|nodes|airport|\
-            test|testing|dev|develop|staging|stage|demo|alpha|beta|sandbox|\
-            chatgpt|openai|claude|gemini|copilot|grok|\
-            ss|ssr|v2ray|xray|clash|trojan|hysteria|hy2|reality|tunnel|relay|forward)
-                return 1 ;;
-        esac
-    done
-    if [[ "${labels[0]}" =~ ^[0-9]+$ ]]; then return 1; fi
-    return 0
-}
-
-# scanner_score <appconnect_ms> <http_code> <size> <wildcard 0|1> <www 0|1>
-# 分数只用于排序，不做合格判定（合格与否由 scanner_probe 决定）。
-#
-# 不把 TFO 能力纳入打分（它是 --require-tfo 的硬过滤项，但不加权）：
-#   - TFO 只是我们服务端 listen socket 的行为，跟随目标即可（见 sockopt.sh
-#     的 target_tfo_detect / tfo_decide），不需要目标「优先支持」；
-#   - 支持被动 TFO 的 HTTPS 站点在公网上是少数，加权会把候选池往冷门站带，
-#     削弱抗探测可信度；
-#   - 伪装站不承载正常代理流量（REALITY 只把未认证探测转发过去），它的带宽和
-#     延迟不影响代理上网速度，凑 TFO 换来的只是首连省 1 RTT。
-# 顺序：先按质量打分 → 展示短名单时现场探测 TFO → 需要则硬过滤 → 用户选。
-# 是否强制由用户在 xhy scan / xhy target 里选，默认不强制。
-scanner_score() {
-    local ms="${1:-9999}" code="${2:-0}" size="${3:-0}" wild="${4:-0}" www="${5:-0}" s=100
-    [[ "$ms" =~ ^[0-9]+$ ]] || ms=9999
-    (( ms <= 0 )) && ms=9999
-    # 同机房通常 <10ms。每 10ms 扣 3 分，最低 70：延迟差一点不该盖过站点质量。
-    s=$(( s - (ms / 10) * 3 ))
-    (( s < 70 )) && s=70
-    case "$code" in
-        200)      s=$(( s + 15 )) ;;
-        204|206)  s=$(( s + 8 )) ;;
-        401|403)  s=$(( s - 15 )) ;;
-        404|410)  s=$(( s - 20 )) ;;
-        5??)      s=$(( s - 30 )) ;;
-    esac
-    (( size > 2000 )) && s=$(( s + 6 ))
-    (( wild == 1 )) && s=$(( s - 4 ))
-    # www. 是最常见的访问形态，回落时看起来最像普通用户访问。
-    (( www == 1 )) && s=$(( s + 2 ))
-    printf '%d' "$s"
-}
-
-# CSV -> 候选 TSV（ip \t cn \t issuer \t tls \t alpn）
-# RealiTLScanner 只写「TLS 1.3 + h2 + 有 CN + 有 issuer」的行，这里再做一次
-# 防御性过滤，并按列尾定位（issuer 里可能带逗号，不能简单按第 9/10 列取）。
-scanner_candidates() {
-    local csv="$1" tab=$'\t'
-    [[ -s "$csv" ]] || return 1
-    awk -F',' -v OFS="$tab" '
-        NR > 1 && NF >= 11 {
-            ip = $1; tls = $(NF - 8); alpn = $(NF - 7); cn = $(NF - 2); iss = $(NF - 1)
-            gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", cn)
-            gsub(/^[[:space:]"]+|[[:space:]"]+$/, "", iss)
-            if (tls !~ /1\.3/ || alpn !~ /h2/ || cn == "") next
-            print ip, cn, iss, tls, alpn
-        }' "$csv" | sort -u
-}
-
-# 用真实 SNI 打这台 IP。成功时输出：
-#   <http_version>|<appconnect_ms>|<http_code>|<size>|<redirect 0/1>|<cdn 0/1>
-# 故意不带 -k：证书必须真的覆盖这个域名，否则 RELITY 回落时看到的就是错证书。
-scanner_probe() {
-    local ip="$1" sni="$2" d rc=0 met hv ac code size ms redir=0 cdn=0
-    d="$(mktemp -d "${TMPDIR:-/tmp}/xhy-probe.XXXXXX")" || return 1
-    # shellcheck disable=SC2064
-    trap "rm -rf '$d'" RETURN
-    curl -sS --tlsv1.3 --http2 --max-time 8 \
-        --resolve "${sni}:443:${ip}" \
-        -D "$d/h" -o /dev/null \
-        -w '%{http_version}|%{time_appconnect}|%{http_code}|%{size_download}' \
-        "https://${sni}/" >"$d/m" 2>/dev/null || rc=$?
-    (( rc == 0 )) || return 1
-    [[ -s "$d/m" ]] || return 1
-    met="$(cat "$d/m")"
-    IFS='|' read -r hv ac code size <<<"$met"
-    [[ "$hv" == "2" ]] || return 1
-    [[ -n "$code" && "$code" != "000" ]] || return 1
-    ms="$(awk -v v="${ac:-0}" 'BEGIN { printf "%d", v * 1000 }')"
-    if grep -qiE '^location:' "$d/h"; then redir=1; fi
-    case "$code" in 30[12378]) redir=1 ;; esac
-    if grep -qiE '^(cf-ray|cf-cache-status|x-cache|via):|^server:[[:space:]]*cloudflare' "$d/h"; then
-        cdn=1
-    fi
-    printf '%s|%s|%s|%s|%s|%s\n' "$hv" "$ms" "$code" "$size" "$redir" "$cdn"
-}
-
-# CSV -> 已排序的合格候选 TSV（就是缓存的数据行格式）
+# stdout 只写可解析的数据。显示和选择均不修改节点、偏好和缓存。
 scanner_rank() {
-    local csv="$1" out="$2" tab=$'\t'
-    local ip cn iss tls alpn sni res hv ms code size redir cdn sc
-    local self4 self6 total=0 keep=0 t0 now
-    : >"$out"
-    self4="$(public_ip || true)"
-    self6="$(public_ip6 || true)"
-    total="$(scanner_candidates "$csv" | wc -l | tr -d ' ')"
-    t0="$(date +%s)"
-    while IFS="$tab" read -r ip cn iss tls alpn; do
-        [[ -n "$ip" ]] || continue
-        # 本机 443 就是 REALITY：不排掉会把自己选成 target。
-        if [[ -n "$self4" && "$ip" == "$self4" ]]; then continue; fi
-        if [[ -n "$self6" && "$ip" == "$self6" ]]; then continue; fi
-        scanner_domain_ok "$cn" || continue
-        if (( keep >= SCANNER_MAX_VERIFY )); then break; fi
-        now="$(date +%s)"
-        if (( now - t0 > SCANNER_BUDGET )); then
-            warn "验证阶段超过 ${SCANNER_BUDGET}s，用已完成的 $keep 个候选继续"
-            break
-        fi
-        for sni in $(scanner_sni_candidates "$cn"); do
-            if ! res="$(scanner_probe "$ip" "$sni")"; then continue; fi
-            IFS='|' read -r hv ms code size redir cdn <<<"$res"
-            if (( redir == 1 || cdn == 1 )); then continue; fi
-            local ww=0 wc=0
-            if [[ "$cn" == \*.* ]]; then ww=1; fi
-            if [[ "${sni#www.}" != "$sni" ]]; then wc=1; fi
-            sc="$(scanner_score "$ms" "$code" "$size" "$ww" "$wc")" 
-            printf '%s\t%s\t%s\t%s:443\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-                "$sc" "$ip" "$sni" "$ip" "$ms" "$code" "$size" "$iss" "$tls" "$(date -Is)" >>"$out"
-            keep=$(( keep + 1 ))
-            sc_info "  + ${sni} @ ${ip}  ${ms}ms  HTTP ${code}  ${size}B  score ${sc}"
-            break
-        done
-    done < <(scanner_candidates "$csv")
-    (( keep > 0 )) || return 1
-    # 分数相同的按握手延迟升序，再按行内容定序（避免每次扫描结果漂移）。
-    sort -t "$tab" -k1,1nr -k5,5n "$out" >"$out.sorted" && mv -f "$out.sorted" "$out"
-    sc_ok "验证完成：$keep 个可用候选（共 $total 个去重候选）"
-}
-
-# ---------------------------------------------------------------------------
-# 缓存
-# ---------------------------------------------------------------------------
-
-scanner_cache_epoch() {
-    sed -n 's/^# epoch=\([0-9][0-9]*\).*/\1/p' "$SCANNER_CACHE" 2>/dev/null | head -1
-}
-
-scanner_cache_age_h() {
-    local epoch now
-    epoch="$(scanner_cache_epoch)"
-    if [[ -z "$epoch" ]]; then printf '?'; return 0; fi
-    now="$(date +%s)"
-    printf '%s' "$(( (now - epoch) / 3600 ))"
-}
-
-scanner_cache_valid() {
-    local epoch now
-    [[ -s "$SCANNER_CACHE" ]] || return 1
-    epoch="$(scanner_cache_epoch)"
-    [[ -n "$epoch" ]] || return 1
-    now="$(date +%s)"
-    (( now - epoch <= SCANNER_TTL ))
-}
-
-scanner_cache_count() {
-    local n="0"
-    [[ -s "$SCANNER_CACHE" ]] || { printf '0'; return 0; }
-    n="$(grep -vc '^#' "$SCANNER_CACHE" 2>/dev/null || true)"
-    printf '%s' "${n:-0}"
-}
-
-scanner_cache_best() {
-    local tab=$'\t'
-    [[ -s "$SCANNER_CACHE" ]] || return 1
-    { grep -v '^#' "$SCANNER_CACHE" 2>/dev/null || true; } | sort -t "$tab" -k1,1nr -k5,5n
-}
-
-# 同 ip|sni 只留分数最高的那条。
-scanner_cache_merge() {
-    local old="$1" new="$2" tab=$'\t'
-    { grep -v '^#' "$old" 2>/dev/null || true; cat "$new"; } \
-        | awk -F"$tab" '
-            {
-                k = $2 "|" $3
-                s = $1 + 0
-                if (!(k in score) || s > score[k]) { score[k] = s; line[k] = $0 }
-            }
-            END { for (k in line) print line[k] }' \
-        | sort -t "$tab" -k1,1nr -k5,5n
-}
-
-# scanner_cache_save <cidr> <ranked.tsv> [replace 0|1]
-scanner_cache_save() {
-    local cidr="$1" rows="$2" replace="${3:-0}" tmp tab=$'\t'
-    [[ -s "$rows" ]] || return 1
-    # 不用 `install -d -m`：目录已存在时它会去 chmod，MSYS / 只读挂载上会返回
-    # 非零，缓存就写不进去了。权限失败不影响功能，忽略即可（与 init_dirs 一致）。
-    mkdir -p "$(dirname "$SCANNER_CACHE")" || return 1
-    chmod 0700 "$(dirname "$SCANNER_CACHE")" 2>/dev/null || true
-    tmp="$(mktemp "${SCANNER_CACHE}.XXXXXX")" || return 1
-    {
-        printf '# xray-hy scan-cache 1\n'
-        printf '# epoch=%s at=%s cidr=%s tool=%s\n' \
-            "$(date +%s)" "$(date -Is)" "$cidr" "$SCANNER_VER"
-        if [[ "$replace" == "0" ]] && scanner_cache_valid; then
-            scanner_cache_merge "$SCANNER_CACHE" "$rows"
-        else
-            sort -t "$tab" -k1,1nr -k5,5n "$rows"
-        fi
-    } >"$tmp" || { rm -f "$tmp"; return 1; }
-    install -m 0600 "$tmp" "$SCANNER_CACHE" || { rm -f "$tmp"; return 1; }
-    rm -f "$tmp" || true
-}
-
-scanner_cache_clear() {
-    rm -f "$SCANNER_CACHE" && sc_ok "已清除扫描缓存"
-}
-
-scanner_cache_show() {
-    local sc ip sni tgt ms code size iss tls at epoch at_iso tfo
-    if [[ ! -s "$SCANNER_CACHE" ]]; then
-        warn "暂无扫描缓存（xhy scan 扫一次就会存下来）"
-        return 0
-    fi
-    epoch="$(scanner_cache_epoch)"
-    at_iso="$(sed -n 's/^# .*at=\([^ ]*\).*/\1/p' "$SCANNER_CACHE" 2>/dev/null | head -1 || true)"
-    printf '缓存文件 : %s\n' "$SCANNER_CACHE"
-    printf '扫描时间 : %s（%s 小时前，有效期 %s 小时）\n' \
-        "${at_iso:-?}" "$(scanner_cache_age_h)" "$(( SCANNER_TTL / 3600 ))"
-    if scanner_cache_valid; then printf '状态     : 有效（建节点时会被直接采用）\n'
-    else printf '状态     : 已过期（下次自动扫描会重扫）\n'; fi
-    printf '\n  %-4s %-16s %-34s %7s %5s %9s  %-6s %s\n' "分数" "IP" "SNI" "握手" "HTTP" "大小" "TFO" "签发者"
-    printf '  %s\n' "--------------------------------------------------------------------------------------------------"
-    printf '  TFO 列为现场探测结果（不写入缓存；探测不了按不支持处理）\n'
-    while IFS=$'\t' read -r sc ip sni tgt ms code size iss tls at; do
-        [[ -n "$ip" ]] || continue
-        tfo="$(scanner_tfo_tag "$(scanner_tfo_of "$ip" "$sni")")"
-        printf '  %-4s %-16s %-34s %5sms %5s %8sB  %-6s %s\n' \
-            "$sc" "$ip" "$sni" "$ms" "$code" "$size" "$tfo" "$iss"
-    done < <(scanner_cache_best)
-    printf '\n'
-}
-
-scanner_cache_verify() {
-    local sc ip sni tgt ms code size iss tls at tmp keep=0 drop=0 hdr tfo
-    [[ -s "$SCANNER_CACHE" ]] || { warn "暂无扫描缓存"; return 1; }
-    tmp="$(mktemp "${SCANNER_CACHE}.XXXXXX")" || return 1
-    hdr="$(head -2 "$SCANNER_CACHE" | grep '^#' || true)"
-    {
-        printf '%s\n' "$hdr"
-        while IFS=$'\t' read -r sc ip sni tgt ms code size iss tls at; do
-            [[ -n "$ip" ]] || continue
-            tfo="$(scanner_tfo_tag "$(scanner_tfo_of "$ip" "$sni")")"
-            if target_validate "$tgt" "$sni" "$tfo" >&2; then
-                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-                    "$sc" "$ip" "$sni" "$tgt" "$ms" "$code" "$size" "$iss" "$tls" "$at"
-                keep=$(( keep + 1 ))
-            else
-                drop=$(( drop + 1 ))
-            fi
-        done < <(scanner_cache_best)
-    } >"$tmp"
-    install -m 0600 "$tmp" "$SCANNER_CACHE"
-    rm -f "$tmp" || true
-    if (( keep == 0 )); then
-        rm -f "$SCANNER_CACHE"
-        warn "所有缓存候选都已失效，缓存已清空（下次会重新扫描）"
-        return 1
-    fi
-    sc_ok "复核完成：保留 $keep 个，剔除 $drop 个"
-}
-
-# 逐个拿缓存候选做 REALITY 级校验，返回第一个可用的 "<target> <sni> scan"。
-# target_validate 的 stdout 必须转到 stderr，否则会污染调用方捕获的三元组。
-scanner_cache_pick_valid() {
-    local sc ip sni tgt ms code size iss tls at
-    while IFS=$'\t' read -r sc ip sni tgt ms code size iss tls at; do
-        [[ -n "$tgt" ]] || continue
-        if target_validate "$tgt" "$sni" >&2; then
-            printf '%s %s scan\n' "$tgt" "$sni"
-            return 0
-        fi
-    done < <(scanner_cache_best)
-    return 1
-}
-
-# ---------------------------------------------------------------------------
-# 候选短名单与 TFO 选项
-# ---------------------------------------------------------------------------
-#
-# TFO 能力不写进缓存：它是站点当前配置，7 天 TTL 的缓存反而可能过期。
-# 展示短名单时现场探测（同机房约 0.1s），并用关联数组在同一次调用内去重。
-# 打分不因 TFO 加权（scanner_score 注释），但 --require-tfo 会做硬过滤。
-
-SCANNER_SHORTLIST="${SCANNER_SHORTLIST:-5}"   # 最终展示给用户挑的候选数
-SCANNER_TFO_POOL="${SCANNER_TFO_POOL:-12}"    # require-tfo 时最多探多少个
-# 扩到 /21 后候选会多得多，别让排在前面的 /24 老候选把新站挤出探测池。
-SCANNER_TFO_POOL_WIDE="${SCANNER_TFO_POOL_WIDE:-32}"
-# 不能用 declare -A：本文件是被 load_libs() 在函数内 source 的，declare
-# 会创建局部变量，函数返回后它退化成普通索引数组、字符串下标触发算术错误。
-# 用空格分隔的 "ip|sni=0/1" 字符串做去重，无作用域问题。
-XHY_TFO_CACHE=""
-
-# scanner_tfo_of <ip> <sni> -> 1（支持）/ 0（不支持或判不了）
-scanner_tfo_of() {
-    local k="${1}|${2}" r
-    case " $XHY_TFO_CACHE " in
-        *" $k=1 "*) printf '1'; return 0 ;;
-        *" $k=0 "*) printf '0'; return 0 ;;
-    esac
-    if target_tfo_detect "$1" 443 "$2"; then r=1; else r=0; fi
-    XHY_TFO_CACHE="$XHY_TFO_CACHE $k=$r"
-    printf '%s' "$r"
-}
-
-# scanner_tfo_tag <1|0> -> 「支持」/「不支持」。
-# 探测失败（工具缺失、远端无响应）与明确不支持一并显示「不支持」：
-# 决策上两者都按关闭处理，不给用户一个看起来「可能能用」的模糊态。
-scanner_tfo_tag() {
-    if [[ "${1:-0}" == "1" ]]; then printf '支持'; else printf '不支持'; fi
-}
-
-# 从缓存挑 3–5 个候选展示给用户选。
-# stdout 只输出最终 "<target> <sni> scan"；列表与提示一律走 stderr，
-# 因为调用方是 `best="$(scanner_pick)"`。
-# 非交互（读不到 /dev/tty）时自动取第 1 个，脚本化调用不会被卡住。
-scanner_shortlist() {
-    local require="${1:-0}" want="${2:-$SCANNER_SHORTLIST}" pool_override="${3:-}" pool
-    local -a tgts=() snis=() scs=() mss=() codes=() tfos=()
-    local sc ip sni tgt ms code size iss tls at tfo n=0 ans="" pick=0 i
-    if (( require == 1 )); then
-        pool="${pool_override:-$SCANNER_TFO_POOL}"
-    else
-        pool=$(( want * 3 ))
-    fi
-    XHY_TFO_CACHE=""
-    while IFS=$'\t' read -r sc ip sni tgt ms code size iss tls at; do
-        [[ -n "$tgt" ]] || continue
-        (( n >= pool )) && break
-        n=$(( n + 1 ))
-        # 先现场探测 TFO，把标记随 target_validate 一起打印：即使该候选被
-        # --require-tfo 过滤掉，用户也能看到「这个站到底支不支持」，而不是
-        # 只看到最后一句「没有支持 TFO 的站点」。探测结果在同次调用内缓存。
-        tfo="$(scanner_tfo_of "$ip" "$sni")"
-        target_validate "$tgt" "$sni" "$(scanner_tfo_tag "$tfo")" >&2 || continue
-        if (( require == 1 )) && [[ "$tfo" != "1" ]]; then continue; fi
-        tgts+=("$tgt"); snis+=("$sni"); scs+=("$sc")
-        mss+=("$ms"); codes+=("$code"); tfos+=("$tfo")
-        (( ${#tgts[@]} >= want )) && break
-    done < <(scanner_cache_best)
-
-    if (( ${#tgts[@]} == 0 )); then
-        if (( require == 1 )); then
-            warn "当前网段内没有支持被动 TFO 的候选（每个站点后已标注 TFO 结果）；将自动扩大到 /21 再扫一次"
-        else
-            warn "缓存里没有通过校验的候选，请 xhy scan --refresh 重扫。"
-        fi
-        return 1
-    fi
-
-    {
-        printf '\n  候选伪装站（按质量排序；TFO=目标是否支持被动 TFO）\n'
-        printf '  %-3s %-5s %-16s %-34s %8s %6s  %s\n' "#" "分数" "IP" "SNI" "握手" "HTTP" "TFO"
-        printf '  %s\n' "--------------------------------------------------------------------------------------------"
-        for (( i=0; i<${#tgts[@]}; i++ )); do
-            if [[ "${tfos[$i]}" == "1" ]]; then tfo="支持"; else tfo="—"; fi
-            printf '  %-3s %-5s %-16s %-34s %6sms %6s  %s\n' \
-                "$(( i + 1 ))" "${scs[$i]}" "${tgts[$i]%%:*}" "${snis[$i]}" \
-                "${mss[$i]}" "${codes[$i]}" "$tfo"
-        done
-        if (( require == 1 )); then
-            printf '  （已按「必须支持 TFO」过滤）\n'
-        else
-            printf '  （未强制 TFO；列表里也可能含支持 TFO 的站点）\n'
-        fi
-        printf '\n'
-    } >&2
-
-    printf '  选哪个 [1-%d]（回车=1，0=自动取最高分）: ' "${#tgts[@]}" >&2
-    # 复合命令的 stderr 重定向才能吞掉「< /dev/tty 打不开」的 shell 报错：
-    # `read ... 2>/dev/null` 只重定向 read 自己的 stderr，重定向失败发生在
-    # 那之前，仍会打印 "No such device or address"（ssh 无 tty / CI 场景）。
-    if { read -r ans < /dev/tty; } 2>/dev/null; then :; else ans=""; fi
-    printf '\n' >&2
-    if [[ "$ans" =~ ^[0-9]+$ ]] && (( ans >= 1 && ans <= ${#tgts[@]} )); then
-        pick=$(( ans - 1 ))
-    fi
-    printf '%s %s scan\n' "${tgts[$pick]}" "${snis[$pick]}"
-    sc_ok "已选: target=${tgts[$pick]} SNI=${snis[$pick]}（TFO=${tfos[$pick]}）"
-    return 0
-}
-
-# ---------------------------------------------------------------------------
-# 扫描与选择
-# ---------------------------------------------------------------------------
-
-# scanner_scan <cidr> [cache_replace 0|1]
-# cache_replace=1：扩到 /21 后不再和旧 /24 缓存合并，直接写本次结果，
-# 避免旧候选把新扫到的站点挤出 --require-tfo 的探测池（/21 覆盖 /24，
-# 同网段站点会被重新发现，不会真的丢）。
-scanner_scan() {
-    local cidr="$1" cache_replace="${2:-0}" ts csv log ranked n uniq
-    scanner_ensure || return 1
-    install -d -m 0700 "$SCANNER_WORK" || return 1
-    ts="$(date +%s)"
-    csv="$SCANNER_WORK/scan-${ts}.csv"
-    log="$csv.log"
-    sc_info "扫描 $cidr（端口 443，thread ${SCANNER_THREADS}，超时 ${SCANNER_TIMEOUT}s/主机）..."
-    if ! "$SCANNER_BIN" -addr "$cidr" -port 443 -thread "$SCANNER_THREADS" \
-            -timeout "$SCANNER_TIMEOUT" -out "$csv" >"$log" 2>&1; then
-        err "扫描失败，日志: $log" >&2
-        return 1
-    fi
-    n=$(( $(wc -l <"$csv" | tr -d ' ') - 1 ))
-    uniq="$(scanner_candidates "$csv" | wc -l | tr -d ' ')"
-    if (( n <= 0 )); then
-        warn "$cidr 内没有 TLS 1.3 + HTTP/2 站点（日志: $log）"
-        return 1
-    fi
-    sc_info "命中 ${uniq:-0} 个 TLS 1.3 + h2 站点（$n 条记录，按域名去重），逐个用真实 SNI 验证（最多 ${SCANNER_MAX_VERIFY} 个）..."
-    ranked="$SCANNER_WORK/ranked-${ts}.tsv"
-    if ! scanner_rank "$csv" "$ranked"; then
-        warn "没有既非 CDN、又不跳转、证书可校验的站点（日志: $log）"
-        return 1
-    fi
-    scanner_cache_save "$cidr" "$ranked" "$cache_replace" || return 1
-    scanner_prune_work
-    sc_ok "结果已缓存: $SCANNER_CACHE"
-}
-
-# 只保留最近 5 次扫描产物，别把 /etc 撑大（每次 CSV 只有几十 KB，但会累积）。
-scanner_prune_work() {
-    local f n=0
-    [[ -d "$SCANNER_WORK" ]] || return 0
-    while IFS= read -r f; do
-        [[ -n "$f" ]] || continue
-        n=$(( n + 1 ))
-        if (( n > 10 )); then rm -f "$f"; fi
-    done < <(ls -1t "$SCANNER_WORK"/scan-*.csv "$SCANNER_WORK"/ranked-*.tsv 2>/dev/null || true)
-    return 0
-}
-
-# 输出 "<target> <sni> <label>"：优先用有效缓存，否则扫本机 /24（不够再扩 /21）。
-#   scanner_pick [--refresh] [--cidr 1.2.3.0/24] [--require-tfo]
-# --require-tfo：只展示支持被动 TFO 的候选；默认不强制（按质量选，可能含 TFO 站）。
-#   /24（或缓存）里没有支持 TFO 的站点时，自动扩到同机房 /21 再扫一次。
-#   扩的是**不同网段**，不是把同一 /24 白扫两遍 —— 早期版本那个误导已修掉。
-scanner_pick() {
-    local refresh=0 cidr="" best wide="" require_tfo=0
-    local save_mode=0 tried_wide=0 cache_ok=0 pool_arg=""
-    while (( $# > 0 )); do
-        case "$1" in
-            --refresh) refresh=1; shift ;;
-            --cidr)    cidr="${2:?--cidr 需要网段}"; shift 2 ;;
-            --require-tfo) require_tfo=1; shift ;;
-            -*)        die "未知参数: $1（可用 --refresh / --cidr / --require-tfo）" ;;
-            *)         cidr="$1"; shift ;;
-        esac
-    done
-
-    # 「本机根本探不出 TFO」必须在开扫之前说清楚：否则用户看到的是
-    # 「扫了 /24 又扫 /21，一个都没有」，会误判成"全网没人开 TFO"。
-    if (( require_tfo == 1 )) && ! tfo_probe_ready; then
+    local require="${1:-0}" tgt sni label TARGET_TLS_MS=0
+    if [[ "$require" == 1 ]] && ! tfo_probe_ready; then
         warn "本机不具备被动 TFO 探测能力：$(tfo_probe_blocker)"
-        warn "此时 --require-tfo 的结果必然是空，不代表网段里没有支持 TFO 的站点。"
-        if confirm "改为按质量选站（不强制 TFO）？" "y"; then
-            require_tfo=0
-        else
-            err "已按你的要求中止。修好上面那条再跑，或去掉 --require-tfo。" >&2
-            return 1
-        fi
+        return 1
     fi
+    while read -r tgt sni label; do
+        [[ -n "$tgt" ]] || continue
+        target_validate "$tgt" "$sni" >/dev/null || continue
+        if [[ "$require" == 1 ]] && ! target_tfo_detect "${tgt%%:*}" "${tgt##*:}" "$sni"; then
+            continue
+        fi
+        printf '%s %s %s %s\n' "$TARGET_TLS_MS" "$tgt" "$sni" "$label"
+    done < <(region_candidates "${2:-}" | awk 'NF>=3 && !seen[$1 SUBSEP $2]++') | LC_ALL=C sort -snk1,1 | sed -n '1,3p'
+}
 
-    if (( refresh == 0 )) && scanner_cache_valid; then
-        cache_ok=1
-        sc_info "使用扫描缓存（$(scanner_cache_age_h) 小时前，$(scanner_cache_count) 个候选；--refresh 可强制重扫）"
-        if best="$(scanner_shortlist "$require_tfo")"; then
-            printf '%s\n' "$best"
-            return 0
-        fi
-        if (( require_tfo == 0 )); then
-            warn "缓存里的候选都已失效，重新扫描"
-        else
-            # 过滤为空 ≠ 缓存失效，但用户要求「必须 TFO 时第一次没扫到就
-            # 自动扩大范围再扫」：直接跳到 /21，不重复扫同一个 /24。
-            sc_info "缓存里没有支持被动 TFO 的站点；自动扩大网段再扫一次（不重复扫同一 /24）"
-        fi
+scanner_pick() {
+    local require="${1:-0}" action="${2:-first}" row ms tgt sni label pick=1
+    local -a rows=()
+    mapfile -t rows < <(scanner_rank "$require" "${3:-}")
+    if (( ${#rows[@]} == 0 )); then
+        if [[ "$require" == 1 ]]; then warn "地域名单里没有通过校验且支持被动 TFO 的站点。"; fi
+        warn "没有可用候选，请用 xhy target 指定地区或自有站点"
+        return 1
     fi
-
-    if [[ -z "$cidr" ]]; then
-        if ! cidr="$(scanner_default_cidr)"; then
-            err "无法确定本机公网网段，请显式指定: xhy scan 1.2.3.0/24" >&2
-            return 1
-        fi
+    if [[ "$action" != first ]]; then
+        local i=0
+        for row in "${rows[@]}"; do
+            read -r ms tgt sni label <<<"$row"
+            i=$((i+1))
+            printf '%d) %s ms  target=%s  SNI=%s  (%s)\n' "$i" "$ms" "$tgt" "$sni" "$label"
+        done >&2
+        [[ "$action" == list ]] && return 0
+        pick="$(ask '选择编号（回车取消）' '')"
+        [[ "$pick" =~ ^[1-3]$ ]] && (( pick <= ${#rows[@]} )) || return 1
     fi
-
-    # 缓存有效但 require-tfo 过滤为空：直接以 /21 起步，别把同一 /24 重扫一遍。
-    if (( cache_ok == 1 && require_tfo == 1 )); then
-        wide="$(cidr_truncate "${cidr%%/*}" 21)" || wide=""
-        if [[ -n "$wide" && "$wide" != "$cidr" ]]; then
-            cidr="$wide"; tried_wide=1; save_mode=1
-        fi
-    fi
-
-    while :; do
-        if ! scanner_scan "$cidr" "$save_mode"; then
-            # 扫描本身没有合格站点：/24 时也扩到 /21 再试一次。
-            if [[ "$cidr" == */24 ]] && (( tried_wide == 0 )); then
-                wide="$(cidr_truncate "${cidr%%/*}" 21)" || wide=""
-                if [[ -n "$wide" && "$wide" != "$cidr" ]]; then
-                    warn "$cidr 无合格候选，扩大到同机房 $wide 再试一次"
-                    cidr="$wide"; tried_wide=1; save_mode=1
-                    continue
-                fi
-            fi
-            return 1
-        fi
-
-        # 扩到 /21 后候选变多，放宽 require-tfo 的探测池上限。
-        if (( tried_wide == 1 )); then pool_arg="$SCANNER_TFO_POOL_WIDE"; fi
-        if best="$(scanner_shortlist "$require_tfo" "$SCANNER_SHORTLIST" "$pool_arg")"; then
-            printf '%s\n' "$best"
-            return 0
-        fi
-
-        # require-tfo 过滤为空且 /21 还没试过：自动扩网段再扫。
-        if (( require_tfo == 1 )) && [[ "$cidr" == */24 ]] && (( tried_wide == 0 )); then
-            wide="$(cidr_truncate "${cidr%%/*}" 21)" || wide=""
-            if [[ -n "$wide" && "$wide" != "$cidr" ]]; then
-                warn "$cidr 里没有支持被动 TFO 的站点，自动扩大到 $wide 再扫一次"
-                cidr="$wide"; tried_wide=1; save_mode=1; pool_arg="$SCANNER_TFO_POOL_WIDE"
-                continue
-            fi
-        fi
-        break
-    done
-
-    if (( require_tfo == 1 )); then
-        err "扫描完成，但所扫网段里没有支持被动 TFO 的候选（xhy scan --list 可看每个站点的 TFO 标记）" >&2
-        err "已自动试过 /24 与 /21；可去掉 --require-tfo 按质量选，或 xhy scan --cidr <其它网段> --require-tfo" >&2
-    else
-        err "扫描完成但没有可用站点（xhy scan --list 查看候选与失败原因）" >&2
-    fi
-    return 1
+    read -r ms tgt sni label <<<"${rows[pick-1]}"
+    printf '%s %s %s\n' "$tgt" "$sni" "$label"
 }
 
 # ===================== lib/nodes.sh =====================
@@ -4093,6 +3356,7 @@ render_reality() {
       "serverNames": [ "${SNI}" ],
       "privateKey": "${PRIVATE_KEY}",
       "shortIds": [ "${SHORT_ID}" ],
+      "minClientVer": "0.0.0",
 $(limit_fallback_json)
       "xver": 0
     },
@@ -4114,6 +3378,7 @@ render_xhttp() {
       "serverNames": [ "${SNI}" ],
       "privateKey": "${PRIVATE_KEY}",
       "shortIds": [ "${SHORT_ID}" ],
+      "minClientVer": "0.0.0",
 $(limit_fallback_json)
       "xver": 0
     },
@@ -4204,7 +3469,7 @@ _node_add() {
     local mode="$1" port="$2"; shift 2
     local host="" path="" sni="" target="" token="" domain="" uuid="" with_reality="0"
     local masq="" up="" down=""
-    local use_scan="0" scan_cidr="" scan_refresh="0"
+    local use_scan=0
     local masq_mode="string" tfo_opt="auto" tfo_val="0"
     while (( $# > 0 )); do
         case "$1" in
@@ -4221,9 +3486,8 @@ _node_add() {
             --tfo)    tfo_opt="$2"; shift 2 ;;
             --masq-proxy) masq_mode="proxy"; shift ;;
             --reality) with_reality="1"; shift ;;
-            --scan)        use_scan="1"; shift ;;
-            --scan-cidr)   scan_cidr="$2"; shift 2 ;;
-            --scan-refresh) scan_refresh="1"; shift ;;
+            --scan|--scan-refresh) use_scan=1; shift ;;
+            --scan-cidr) die "CIDR disabled. Use xhy scan or --target." ;;
             *) die "未知参数: $1" ;;
         esac
     done
@@ -4240,7 +3504,9 @@ _node_add() {
     init_dirs
     [[ -x "$XRAY_BIN" ]] || die "尚未安装 Xray，请先运行: xhy install"
 
-    if port_busy "$port"; then
+    if [[ "$mode" == hy2 ]]; then
+        if port_busy "$port" udp; then err "UDP/$port 已被占用"; return 1; fi
+    elif port_busy "$port"; then
         warn "端口 $port 已被占用，请确认不是其它服务。"
         confirm "仍要继续？" "n" || return 1
     fi
@@ -4250,46 +3516,31 @@ _node_add() {
     host="${host:-$(public_ip)}"
     [[ "$path" == /* ]] || path="/$path"
 
-    # 自动扫描伪装站（--scan）。放在这里而不是各分支里：reality 与
-    # xhttp --reality 都走同一段解析，扫出来的结果就是普通的 --target/--sni，
-    # 后面的校验、渲染、回滚逻辑完全不用改。
-    if [[ "$use_scan" == "1" && -z "$target" ]]; then
-        if [[ "$mode" != "reality" && "$with_reality" != "1" ]]; then
-            warn "--scan 只对 REALITY 类节点有意义（reality / xhttp --reality），已忽略"
-        else
-            local -a scargs=()
-            local sp sl
-            if [[ "$scan_refresh" == "1" ]]; then scargs+=(--refresh); fi
-            if [[ -n "$scan_cidr" ]]; then scargs+=(--cidr "$scan_cidr"); fi
-            if sp="$(scanner_pick ${scargs[@]+"${scargs[@]}"})"; then
-                read -r target sni sl <<<"$sp"
-                info "自动扫描选中: target=$target SNI=$sni（来源 scan${sl:+ $sl}）"
-            else
-                warn "自动扫描没有找到可用站点，回退到内置伪装站库"
-                target=""
-            fi
-        fi
-    fi
-
     local public=1 priv="" pub="" sid="" tgt="" t_sni="" label="" security="none"
     local pairs=() picked="" kp=""
     if [[ -n "$target" && "$target" != *:* ]]; then target="${target}:443"; fi
 
+    # 两种 REALITY 入站共用校验，只有通过后才创建快照和密钥。
+    if [[ "$mode" == reality || ( "$mode" == xhttp && ( "$with_reality" == 1 || -n "$target" ) ) ]]; then
+        if [[ -n "$target" ]]; then
+            tgt="$target"; t_sni="${sni:-${target%%:*}}"
+            target_validate "$tgt" "$t_sni" || return 1
+        else
+            if (( use_scan )); then
+                picked="$(scanner_pick "$(state_get TARGET_REQUIRE_TFO 0)")" || return 1
+            else
+                picked="$(pick_target)" || return 1
+            fi
+            read -r tgt t_sni label <<<"$picked"
+            if [[ -n "$sni" && "$sni" != "$t_sni" ]]; then
+                t_sni="$sni"
+                target_validate "$tgt" "$t_sni" || return 1
+            fi
+        fi
+    fi
     snapshot_state
     case "$mode" in
         reality)
-            if [[ -n "$target" ]]; then
-                tgt="$target"; t_sni="${sni:-${target%%:*}}"
-                if is_ip_literal "${tgt%%:*}" && [[ -z "$sni" ]]; then
-                    die "target 是 IP 时必须同时给 --sni 域名（dest=IP、SNI=域名，例：--target 1.2.3.4:443 --sni www.example.com）"
-                fi
-                target_validate "$tgt" "$t_sni" || confirm "校验未通过，仍要使用？" "n" || return 1
-            else
-                picked="$(pick_target)" || return 1
-                [[ -n "$picked" ]] || { err "伪装站选择失败"; return 1; }
-                read -r tgt t_sni label <<<"$picked"
-                [[ -n "$sni" ]] && t_sni="$sni"
-            fi
             kp="$(x25519_keypair)" || return 1
             read -r priv pub <<<"$kp"
             [[ -n "$priv" && -n "$pub" ]] || { err "x25519 密钥生成失败"; return 1; }
@@ -4309,24 +3560,12 @@ _node_add() {
         xhttp)
             if [[ "$with_reality" == "1" || -n "$target" ]]; then
                 security="reality"
-                if [[ -n "$target" ]]; then
-                    tgt="$target"; t_sni="${sni:-${target%%:*}}"
-                    if is_ip_literal "${tgt%%:*}" && [[ -z "$sni" ]]; then
-                        die "target 是 IP 时必须同时给 --sni 域名（dest=IP、SNI=域名）"
-                    fi
-                    target_validate "$tgt" "$t_sni" || confirm "校验未通过，仍要使用？" "n" || return 1
-                else
-                    picked="$(pick_target)" || return 1
-                    [[ -n "$picked" ]] || { err "伪装站选择失败"; return 1; }
-                    read -r tgt t_sni label <<<"$picked"
-                    [[ -n "$sni" ]] && t_sni="$sni"
-                fi
                 kp="$(x25519_keypair)" || return 1
                 read -r priv pub <<<"$kp"
                 [[ -n "$priv" && -n "$pub" ]] || { err "x25519 密钥生成失败"; return 1; }
                 sid="$(rand_hex 8)"
             fi
-            tfo_val="$(tfo_decide "$tfo_opt" "${tgt:-}" "${tgt##*:}" "${t_sni:-$host}")"
+            tfo_val="$(tfo_decide "$tfo_opt" "${tgt%%:*}" "${tgt##*:}" "${t_sni:-$host}")"
             pairs=(
                 "MODE=xhttp" "PORT=$port" "PUBLIC=1" "UUID=$uuid" "NODE_PATH=$path"
                 "NODE_HOST=$host" "SNI=${t_sni:-$host}" "TARGET=${tgt:-}"
@@ -4452,7 +3691,9 @@ _node_edit_apply() {
         if [[ -n "$clash" && "$clash" != "${mode}_${port}" ]]; then
             die "端口 $new_port 已被节点 $clash 占用（不同模式也不能共用端口）"
         fi
-        if port_busy "$new_port"; then
+        if [[ "$new_mode" == hy2 ]]; then
+            if port_busy "$new_port" udp; then err "UDP/$new_port 已被占用"; return 1; fi
+        elif port_busy "$new_port"; then
             warn "端口 $new_port 已被其它进程占用（可能是旧进程尚未退出）"
             confirm "仍要继续？" "n" || return 1
         fi
@@ -4550,6 +3791,7 @@ node_edit() {
     case "$o_sec" in
         reality)
             v="$(ask '伪装站 target（IP:端口 或 域名:端口）' "$o_tgt")"
+            [[ "$v" == *:* ]] || v="$v:443"
             [[ "$v" != "$o_tgt" ]] && changes+=("TARGET=$v")
             v="$(ask 'SNI（target 是 IP 时必填域名）' "$o_sni")"
             [[ "$v" != "$o_sni" ]] && changes+=("SNI=$v")
@@ -4586,6 +3828,9 @@ node_edit() {
                 SNI)    new_sni="${pair#*=}" ;;
             esac
         done
+        if [[ "$new_tgt" != "$o_tgt" || "$new_sni" != "$o_sni" ]]; then
+            target_validate "$new_tgt" "$new_sni" || return 1
+        fi
         case "$tfo_choice" in
             on)   changes+=("TFO=1") ;;
             off)  changes+=("TFO=0") ;;
@@ -4635,7 +3880,7 @@ node_retarget_menu() {
         modes+=("$MODE"); ports+=("$PORT"); tgts+=("$TARGET"); snis+=("$SNI")
     done
     if (( ${#ports[@]} == 0 )); then
-        info "当前没有 REALITY 节点，新伪装站已记为默认 target，下次新建节点会用"
+        info "当前没有 REALITY 节点"
         return 0
     fi
 
@@ -5862,6 +5107,7 @@ update_continue() {
 self_check() {
     printf '\n========== xray-hy 环境检查 ==========\n'
     platform_summary
+    host_summary
     printf '脚本版本 : %s (build %s)\n' "$XHY_VERSION" "$XHY_BUILD"
     printf '脚本路径 : %s\n' "$XHY_SELF"
     local _canonical="${XHY_BINDIR:-/usr/local/bin}/xhy" _layout="单文件直装"
@@ -5967,11 +5213,6 @@ self_check() {
         warn "未安装 ip6tables，IPv6 未受保护"
     fi
     printf '%s\n' "--------------------------------------"
-    if [[ -x "$SCANNER_BIN" ]]; then
-        printf '扫描器   : %s\n' "$SCANNER_BIN"
-    else
-        printf '扫描器   : 未安装（首次 xhy scan / add --scan 自动下载）\n'
-    fi
     target_show
     printf '节点数量 : %s\n' "$(node_count)"
     printf '配置快照 : %s 份 (xhy snapshots / xhy rollback)\n' \
@@ -6000,10 +5241,10 @@ preflight_check() {
     disk_kb="$(df -Pk / 2>/dev/null | awk 'NR==2{print $4}' || true)"
     local total_kb need_mb
     total_kb="$(df -Pk / 2>/dev/null | awk 'NR==2{print $2}' || true)"
-    # 安装本身（xray 36 MB + geodata 30 MB + 包缓存）约需 90 MB 余量。
+    # 小盘阈值与 xray_install 写入前检查一致，计入解压及 geodata 暂存空间。
     # 阈值不再写死 300 MB：427 MB 的机器永远到不了那个数，结果是常年「问题」，
     # 用户学会无视预检 —— 比没有预检更糟。
-    if (( ${total_kb:-0} > 0 && ${total_kb:-0} < 1048576 )); then need_mb=90; else need_mb=300; fi
+    if (( ${total_kb:-0} > 0 && ${total_kb:-0} < 1048576 )); then need_mb=120; else need_mb=300; fi
     if (( mem_kb < 131072 )); then
         printf '  [注意] 内存 %s MB 偏小，安装时会设置 GOMEMLIMIT\n' "$((mem_kb / 1024))"
     else
@@ -6050,7 +5291,8 @@ preflight_check() {
     else
         printf '  [问题] GitHub 不可达，Xray / cloudflared 下载会失败\n'
     fi
-    for p in 443 8443 8080 10086; do
+    host_summary
+    for p in 443 8080 10086; do
         if port_busy "$p"; then printf '  [注意] 端口 %s 已被占用\n' "$p"; fi
     done
     if [[ -r /proc/net/if_inet6 ]]; then
@@ -7940,15 +7182,13 @@ targets_tsv() {
 # drop TLS 1.3. Always run `xhy target check` from the VPS before deploying.
 # Rule of thumb: a target must answer TLS 1.3 + HTTP/2, must not redirect, and
 # must NOT sit behind a CDN (otherwise your server becomes an open forwarder).
-# Add your own lines freely; the first line matching a region is preferred.
-auto|XX|amazon|www.amazon.com:443|www.amazon.com
+# Add your own HTTPS sites here. Matching entries are verified and sorted by TLS time.
 us|US|t-mobile|www.t-mobile.com:443|business.t-mobile.com
-us|US|cloudflare-free-alt|www.microsoft.com:443|www.microsoft.com
 uk|GB|arm|www.arm.com:443|learn.arm.com
 uk|GB|bbc|www.bbc.co.uk:443|www.bbc.co.uk
 jp|JP|tsukuba|www.tsukuba.ac.jp:443|www.tsukuba.ac.jp
 jp|JP|rakuten|www.rakuten.co.jp:443|www.rakuten.co.jp
-hk|HK|disneyland|www.hongkongdisneyland.com:443|entitlement.hongkongdisneyland.com
+hk|HK|cityu|www.cityu.edu.hk:443|www.cityu.edu.hk
 hk|HK|hku|www.hku.hk:443|www.hku.hk
 tw|TW|china-airlines|www.china-airlines.com:443|book.china-airlines.com
 tw|TW|ntu|www.ntu.edu.tw:443|www.ntu.edu.tw
@@ -7963,8 +7203,6 @@ in|IN|iitb|www.iitb.ac.in:443|www.iitb.ac.in
 ca|CA|shopify|www.shopify.ca:443|www.shopify.ca
 au|AU|abc|www.abc.net.au:443|www.abc.net.au
 nl|NL|tudelft|www.tudelft.nl:443|www.tudelft.nl
-other|XX|amazon-corp|www.amazon.com:443|corporate.amazon.com
-other|XX|microsoft|www.microsoft.com:443|www.microsoft.com
 XHY_TARGETS_TSV
 }
 
@@ -8118,32 +7356,18 @@ Usage: xhy <command> [options]
     mode: direct | tunnel | reality | xhttp | hy2
     add opts: --host --path --uuid --sni --target --domain --token --reality
               --masq --masq-proxy --up --down   (hy2 only)
-              --scan [--scan-cidr CIDR] [--scan-refresh]   (reality only)
+              --scan   (reality only)
               --tfo auto|on|off            (reality/xhttp; auto = follow target)
     Default ports: direct 8080 / tunnel 10086 / reality 443 / xhttp 8081 / hy2 8443(UDP)
     hy2 uses Xray's built-in Hysteria2 inbound (v26.3.27+), self-signed cert + pinSHA256
     hy2 default masquerade is a static page; --masq-proxy proxies a real site
       (looks better, but unauthenticated traffic uses this host's bandwidth)
 
-  Camouflage site auto-scan
-    scan [CIDR]                 Scan this rack's subnet, show 3-5 candidates (cached)
-    scan --require-tfo          Only TFO-capable sites; otherwise asks once
-    scan --list                 Show cached candidates and scores
-    scan --verify               Re-verify cached candidates, drop stale ones
-    scan --refresh              Ignore cache and rescan
-    scan --clear                Clear cache
-    How it works: RealiTLScanner enumerates TLS 1.3 + h2 sites in a /24, each is
-    validated with its real SNI (cert/redirect/CDN) and scored; the top 3-5 are
-    shown for you to pick (scripted calls take the best score).
-    TFO is display/filter only, never part of the score: by default we pick by
-    quality (TFO-capable sites may still appear); with --require-tfo only
-    TFO-capable ones remain. If the /24 (or cache) has no TFO-capable site it
-    auto-widens to the /21 of the same rack and rescans once.
-    Every candidate is labelled "TFO: yes / no" (live probe, not cached),
-    including [ok] lines, the shortlist, scan --list and scan --verify.
-    Results go to /etc/xray-hy/scan-cache.tsv (7 days); later REALITY nodes
-    reuse it without rescanning. amd64 / arm64 only; other arches use the
-    built-in region library.
+  REALITY targets
+    scan [--require-tfo]        Show up to 3 verified regional sites by TLS time
+    target check                Verify current REALITY nodes
+    target check HOST[:PORT] [SNI]   Verify one HTTPS endpoint
+    Prefer your own site. No subnet probing or automatic changes to existing nodes.
 
   Camouflage site / REALITY terms (xhy target -> 6)
     target(dest)   Address the server connects to (IP:port or domain:port).
@@ -8154,8 +7378,7 @@ Usage: xhy <command> [options]
     Behind a CDN?  dest = origin IP, SNI stays the domain:
         xhy add reality --port 443 --target 1.2.3.4:443 --sni www.example.com
     Menu 9) -> 3) manual accepts the same form (1.2.3.4:443,sni=www.example.com);
-    validation uses --resolve to hit that IP and verify the cert covers the name.
-    Or just xhy scan: auto-scan this rack's subnet and pick the best site (cached).
+    Validation uses the actual destination port and the certificate for the SNI.
 
   TFO (TCP Fast Open) - follows the target by default, can be overridden
     Xray's tcpFastOpen really works (accepts early data in SYN, answers
@@ -8204,7 +7427,7 @@ Usage: xhy <command> [options]
     restore <file>              Verify then restore (auto rollback on failure)
     clean [backups|snapshots|tarballs|tmp|all|purge]  Drop old core backups / snapshots; purge = wipe ALL (before imaging)
                                 A full root fs makes sshd unreachable while the
-                                proxy keeps working; check `xhy check` disk line
+                                proxy keeps working. Check disk space with xhy check
                                 tarballs = xhy backup output, tmp = xray-rollback.*
     export clash|singbox [--out F]  Export mihomo/Clash or sing-box configs
 
@@ -8266,29 +7489,18 @@ xray-hy $XHY_VERSION - 模块化 Xray 部署管理 (Debian/Ubuntu, Alpine, RHEL 
     mode: direct | tunnel | reality | xhttp | hy2
     add 选项: --host --path --uuid --sni --target --domain --token --reality
               --masq --masq-proxy --up --down   (hy2 专用)
-              --scan [--scan-cidr CIDR] [--scan-refresh]   (reality 专用)
+              --scan   (reality 专用)
               --tfo auto|on|off            (reality/xhttp；auto=跟随伪装站，默认)
     默认端口: direct 8080 / tunnel 10086 / reality 443 / xhttp 8081 / hy2 8443(UDP)
     hy2 用 Xray 内置 Hysteria2 入站(v26.3.27+)，自签证书 + pinSHA256 链接
     hy2 默认 masquerade type=string（静态页）；--masq-proxy 改为反代真站，
       伪装性更好，但未认证流量会走本机带宽
 
-  伪装站自动扫描
-    scan [网段]                 扫本机机房网段，列出 3-5 个候选让你挑（结果缓存复用）
-    scan --require-tfo          只列出支持被动 TFO 的候选；不给则交互询问一次
-    scan --list                 查看缓存里的候选与打分
-    scan --verify               复核缓存候选，剔除已失效的
-    scan --refresh              忽略缓存重新扫描
-    scan --clear                清除缓存
-    原理: 用 RealiTLScanner 在 /24 里枚举 TLS 1.3 + h2 站点，再逐个用真实 SNI
-    做证书/跳转/CDN 校验并打分，最后列出前 3-5 个候选由你选（脚本化调用
-    自动取最高分）。TFO 只是展示/过滤项，不参与打分：不强制时按质量选，
-    结果里也可能带支持 TFO 的站点；强制时只留支持 TFO 的。
-    --require-tfo 在 /24（或缓存）里没找到时，会自动扩到同机房 /21 再扫一次。
-    每个候选后面都标注「TFO 支持 / 不支持」（现场探测，不写进缓存），
-    包括 [ok] 校验行、3-5 短名单、scan --list 与 scan --verify。
-    结果记在 /etc/xray-hy/scan-cache.tsv（默认 7 天），此后再建 REALITY 节点
-    直接复用，不会重复扫描。仅 amd64 / arm64 支持，其它架构回退内置地区库。
+  REALITY 候选
+    scan [--require-tfo]        按握手耗时列出同地区最多 3 个合格站点
+    target check                只读复核现有 REALITY 节点的目标
+    target check 主机[:端口] [SNI]   只校验指定目标
+    优先使用自有站点。不扫描网段，不自动替换已有节点。
 
   伪装站 / REALITY 名词（xhy target 里输入 6 可随时查看）
     target(dest)  服务端主动去连的目的地址（IP:端口 或 域名:端口），未认证流量
@@ -8298,8 +7510,7 @@ xray-hy $XHY_VERSION - 模块化 Xray 部署管理 (Debian/Ubuntu, Alpine, RHEL 
     目标站挂在 CDN 后面时，dest 要写「源站 IP」、SNI 仍写域名，例如：
         xhy add reality --port 443 --target 1.2.3.4:443 --sni www.example.com
     交互菜单 9) 伪装站 → 3) 手动指定 支持同一写法（1.2.3.4:443,sni=www.example.com），
-    校验会用 --resolve 打该 IP，测证书是否真的覆盖这个域名。
-    不想手挑就用 xhy scan：自动扫本机机房网段并选最优站点（结果缓存复用）。
+    校验使用实际目标端口和 SNI 对应的证书。
 
   TFO（TCP Fast Open）— 默认跟随伪装站，可强制覆盖
     Xray 的 tcpFastOpen 实测确实生效（服务端能收 SYN 里的 early data、能给
@@ -8413,7 +7624,9 @@ cmd_install() {
     stage 4 7 "下载并校验 Xray"
     # 版本二选一：最新版功能全，但 >=26.9.8 的 REALITY 要求 MLKEM ClientHello，
     # sing-box / mihomo 客户端连不上（SagerNet/sing-box#4520）；钉死版没这问题。
-    if confirm "安装最新版 Xray？(回车/n = 钉死 ${XHY_PINNED_VERSION}，sing-box/mihomo 客户端兼容性最好)" "n"; then
+    if [[ -n "$(state_get XRAY_CHANNEL '')" ]]; then
+        info "XRAY_CHANNEL=$(xray_channel) (xhy core channel)"
+    elif confirm "安装最新版 Xray？(回车/n = 钉死 ${XHY_PINNED_VERSION}，sing-box/mihomo 客户端兼容性最好)" "n"; then
         xray_set_channel latest
     else
         xray_set_channel pinned
@@ -8478,19 +7691,16 @@ EOF
         reality)
             xhy_t <<'EOF'
   伪装站（target / dest）来源：
-    1) 自动扫描本机机房网段，选最优站点（推荐；有缓存直接复用，不重复扫）
-    2) 内置地区库（按 VPS 出口国家匹配）
+    1) 已固定的站点或同地区候选
+    2) 从同地区候选中选择（最多 3 个）
     3) 手动指定 target / SNI
 EOF
             case "$(ask '选择' '1')" in
-                1)
-                    opts+=(--scan)
-                    if [[ -s "$SCANNER_CACHE" ]] && scanner_cache_valid; then
-                        info "已有 $(scanner_cache_age_h) 小时前的扫描缓存（$(scanner_cache_count) 个候选）"
-                        if confirm "忽略缓存重新扫描？" "n"; then opts+=(--scan-refresh); fi
-                    else
-                        info "扫描范围默认是本机公网 IP 所在 /24；无合格站点、或强制 TFO 时没找到支持 TFO 的站，会自动扩到 /21 再扫一次"
-                    fi ;;
+                1) ;;
+                2) local choice
+                   choice="$(scanner_pick "$(state_get TARGET_REQUIRE_TFO 0)" choose)" || return 1
+                   read -r target sni _ <<<"$choice"
+                   opts+=(--target "$target" --sni "$sni") ;;
                 3)
                     # 一条输入：host[:port][,sni=xxx]；不写 sni= 时 SNI 与 target 同名。
                     # 目标站在 CDN 后面时用「源站 IP + 域名 SNI」：1.2.3.4:443,sni=www.example.com
@@ -8511,15 +7721,11 @@ EOF
                         return 1
                     fi
                     opts+=(--target "$t_in" --sni "${ts:-${t_in%%:*}}") ;;
-                *)
-                    info "使用内置地区库（conf/targets.tsv）..." ;;
+                *) return 1 ;;
             esac ;;
         xhttp)
             if confirm "叠加 REALITY（无需证书）？" "n"; then
                 extra+=(--reality)
-                if confirm "自动扫描本机机房网段挑伪装站？（n = 用内置地区库）" "y"; then
-                    extra+=(--scan)
-                fi
             fi ;;
         tunnel)
             domain="$(ask 'Cloudflare 公开主机名' '')"
@@ -8560,56 +7766,17 @@ cmd_add() {
     node_add "$mode" "$port" "${opts[@]}"
 }
 
-# xhy scan [网段] [--refresh|--list|--verify|--clear]
 cmd_scan() {
-    local cidr="" refresh=0 mode="run" best st ss sl require=0
-    while (( $# > 0 )); do
+    local require=0
+    while (( $# )); do
         case "$1" in
-            --refresh) refresh=1; shift ;;
-            --list)    mode="list"; shift ;;
-            --clear)   mode="clear"; shift ;;
-            --verify)  mode="verify"; shift ;;
-            --require-tfo) require=1; shift ;;
-            --cidr)    cidr="${2:?--cidr 需要网段}"; shift 2 ;;
-            -*)        die "未知参数: $1（用法: xhy scan [网段] [--refresh|--list|--verify|--clear|--require-tfo]）" ;;
-            *)         cidr="$1"; shift ;;
+            --require-tfo) require=1 ;;
+            --refresh|--verify|--list) ;; # 每次都实时校验，不使用旧缓存
+            *) err "Usage: xhy scan [--require-tfo] (CIDR disabled)"; return 1 ;;
         esac
+        shift
     done
-    case "$mode" in
-        list)   scanner_cache_show ;;
-        clear)  scanner_cache_clear ;;
-        verify) scanner_cache_verify ;;
-        run)
-            local -a args=()
-            if (( refresh == 1 )); then args+=(--refresh); fi
-            if [[ -n "$cidr" ]]; then args+=(--cidr "$cidr"); fi
-            # 交互式问一次「是否必须 TFO」；显式给了 flag 或非 tty 时跳过。
-            if (( require == 0 )) && [[ -t 0 ]]; then
-                printf '是否只选支持 TFO 的伪装站？(y/N，回车=不强制): ' >&2
-                local ans=""
-                if { read -r ans < /dev/tty; } 2>/dev/null; then :; else ans=""; fi
-                printf '\n' >&2
-                if [[ "$ans" == "y" || "$ans" == "Y" ]]; then require=1; fi
-            fi
-            if (( require == 1 )); then args+=(--require-tfo); fi
-            if best="$(scanner_pick ${args[@]+"${args[@]}"})"; then
-                read -r st ss sl <<<"$best"
-                printf '\n最优伪装站: target=%s  SNI=%s（来源 %s）\n\n' "$st" "$ss" "$sl"
-                printf '  直接建节点（用缓存，不再扫描）:\n'
-                printf '    xhy add reality --port 443 --target %s --sni %s\n\n' "$st" "$ss"
-                printf '  或让它自己挑（缓存有效期内同样不重扫）:\n'
-                printf '    xhy add reality --port 443 --scan\n'
-            else
-                if (( require == 1 )); then
-                    err "自动扫描失败：/24 与 /21 里都没有支持被动 TFO 的候选"
-                    err "可去掉 --require-tfo 按质量选，或 xhy scan --cidr <其它网段> --require-tfo"
-                    err "也可改用 xhy target → 2) 指定地区，或 3) 手动指定"
-                else
-                    err "自动扫描失败；可改用 xhy target → 1) 内置地区库，或 3) 手动指定"
-                fi
-                return 1
-            fi ;;
-    esac
+    scanner_pick "$require" list 2>&1
 }
 
 cmd_config_set() { config_transaction _cmd_config_set "$@"; }
@@ -8817,6 +7984,14 @@ main() {
         --version|version) printf 'xray-hy %s (build %s)\n' "$XHY_VERSION" "$XHY_BUILD"; return 0 ;;
     esac
 
+    # 这两个查询不安装脚本、不拿配置写锁、不迁移旧文件。
+    if [[ "$cmd" == scan ]]; then cmd_scan "$@"; return; fi
+    if [[ "$cmd" == target && "${1:-}" == check ]]; then
+        if (( $# == 1 )); then target_check_current; return; fi
+        (( $# == 2 || $# == 3 )) || { err "Usage: xhy target check HOST[:PORT] [SNI]"; return 1; }
+        target_validate "$2" "${3:-}"
+        return
+    fi
     need_root
     detect_platform
     acquire_lock
@@ -8868,7 +8043,6 @@ main() {
         clean)      cmd_clean "$@" ;;
         relay)      cmd_relay "$@" ;;
         warp)       cmd_warp "$@" ;;
-        scan)       cmd_scan "$@" ;;
         firewall)   case "${1:-status}" in
                         # --quiet is passed by the boot unit; forward it so boot
                         # logs stay clean.

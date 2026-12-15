@@ -2,6 +2,12 @@
 
 版本号规则见 README「版本号与发布」；改版本号请用 `tools/bump-version.sh`。
 
+## v2.0.0 — 2026-12-16
+
+- REALITY 只复核本机与地区名单。xhy scan 移除 CIDR 和旧缓存操作，按 TLS 握手耗时列出前三项。新增 xhy target check 只读校验。
+- REALITY 与 XHTTP 使用实际目标和 SNI 校验，保留 minClientVer 和重装前的核心通道。
+- 区分 TCP 和 UDP 占用，保护独立 UDP 8443/8444 服务。补充 SSH、内存、swap、时区和存储检查，统一小盘预检与安装阈值。
+
 ## v1.15.2 — 2026-11-15
 
 - land 入站按需开启 sniffing。x.ai 这类按 ASN 封站的站点靠 warp 分流，但这一跳的目标地址一路都是 IP：客户端解析出 IP，入口机 PassWall 的 sniffing 是 `routeOnly: true`（只拿域名做路由、不改写目标），vless 里携带的始终是 IP。落地机拿 IP 去匹配 `domain:x.ai` 必然不中 —— 表现为「出站配好了、流量还是从落地机直出」。现在 warp 启用时给 relay 入站补 `sniffing.destOverride=["tls"]` + `routeOnly: true`；warp 关闭时不注入，现有 land 行为逐字节不变。

@@ -68,7 +68,7 @@ export TARGETS_FILE
 state_set TARGET_REGION sg
 chk "region row beats generic" "pick_target 2>/dev/null | grep -q 'sg.test'"
 printf '%s\n' '# header' 'other|XX|fallback|fallback.test:443|fallback.test' >"$TARGETS_FILE"
-chk "falls back when region empty" "pick_target 2>/dev/null | grep -q 'fallback.test'"
+chk "empty region fails without switching countries" "! pick_target 2>/dev/null"
 printf '\357\273\277# bom header\nsg|SG|sg-first|sg.test:443|sg.test\n' >"$TARGETS_FILE"
 chk "BOM header is not a region" "! target_list_regions | grep -qi 'bom'"
 

@@ -15,6 +15,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 # shellcheck disable=SC1091
 source test/_lib.sh
 load_libs
+real_firewall_apply="$(declare -f firewall_apply)"
 stub_system
 init_dirs
 export XHY_SKIP_SNAPSHOT=1
@@ -147,6 +148,25 @@ RELAY_PORT=14430
 RELAY_ALLOW=203.0.113.30
 EOF
 
+(
+    eval "$real_firewall_apply"
+    have_cmd() { return 0; }
+    port_busy() { [[ "$1" == 8444 && "$2" == udp ]]; }
+    _fw_snapshot() { exit 5; }
+    _apply_family() { exit 5; }
+    firewall_apply strict 2>/dev/null
+)
+guard_rc=$?
+chk "strict stops before touching external UDP" '[[ "$guard_rc" == 1 ]]'
+sshd() {
+    [[ "$1" == -T ]] || return 1
+    printf 'port 2022\npasswordauthentication no\npubkeyauthentication yes\nhostkey hidden\n'
+}
+SSH_CONNECTION="" detect_ssh_port
+chk "sshd effective port" '[[ "$XHY_SSH_PORT" == 2022 && "$XHY_SSH_EFFECTIVE" != *hidden* ]]'
+SSH_CONNECTION="192.0.2.1 2000 192.0.2.2 2200" detect_ssh_port
+chk "keep active SSH port" '[[ "$XHY_SSH_PORT" == 2200 ]]'
+XHY_SSH_PORT=22
 echo "===== 阈值常量 ====="
 chk "爆发窗口 30 次/60s"   '[ "$SSH_BURST_HITS" = 30 ] && [ "$SSH_BURST_WINDOW" = 60 ]'
 chk "慢速窗口 120 次/1h"   '[ "$SSH_SLOW_HITS" = 120 ] && [ "$SSH_SLOW_WINDOW" = 3600 ]'
