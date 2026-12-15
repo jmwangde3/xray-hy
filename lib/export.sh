@@ -17,11 +17,14 @@ _clash_node() {
             printf '  client-fingerprint: chrome\n  servername: "%s"\n' "$SNI"
             printf '  reality-opts:\n    public-key: "%s"\n    short-id: "%s"\n' "$PUBLIC_KEY" "$SHORT_ID"
             ;;
-        hy2)
+        hy2|native)
             printf -- '- name: "%s"\n  type: hysteria2\n  server: "%s"\n  port: %s\n' "$(_export_name)" "$NODE_HOST" "$PORT"
             printf '  password: "%s"\n  sni: "%s"\n' "$AUTH" "$SNI"
-            # 自签证书：mihomo 不支持 pinSHA256，只能 skip-cert-verify。
-            printf '  skip-cert-verify: true\n'
+            if [[ "$MODE" == native ]]; then
+                printf '  fingerprint: "%s"\n' "$PIN_HEX"
+            else
+                printf '  skip-cert-verify: true\n'
+            fi
             if [[ -n "${BRUTAL_UP:-}" ]]; then
                 printf '  up: "%s"\n  down: "%s"\n' "$BRUTAL_UP" "$BRUTAL_DOWN"
             fi
@@ -62,7 +65,7 @@ _singbox_node() {
                 "$(json_escape "$PUBLIC_KEY")" "$(json_escape "$SHORT_ID")"
             printf '}'
             ;;
-        hy2)
+        hy2|native)
             printf '{\n'
             printf '  "type": "hysteria2",\n  "tag": "%s",\n' "$(json_escape "$(_export_name)")"
             printf '  "server": "%s",\n  "server_port": %s,\n  "password": "%s",\n' \
@@ -72,7 +75,13 @@ _singbox_node() {
                 local upn="${BRUTAL_UP//[!0-9]/}" downn="${BRUTAL_DOWN//[!0-9]/}"
                 printf '  "up_mbps": %s,\n  "down_mbps": %s,\n' "${upn:-0}" "${downn:-0}"
             fi
-            printf '  "tls": { "enabled": true, "server_name": "%s", "insecure": true }\n' "$(json_escape "$SNI")"
+            if [[ "$MODE" == native ]]; then
+                local cert
+                cert="$(awk '{printf "%s\\n",$0}' "$CERT_FILE")" || return 1
+                printf '  "tls": { "enabled": true, "server_name": "%s", "certificate": "%s" }\n' "$(json_escape "$SNI")" "$cert"
+            else
+                printf '  "tls": { "enabled": true, "server_name": "%s", "insecure": true }\n' "$(json_escape "$SNI")"
+            fi
             printf '}'
             ;;
         direct)
@@ -120,7 +129,7 @@ cmd_export() {
     else
         printf '[\n' >>"$tmp"
     fi
-    for f in $(node_env_files); do
+    for f in $(client_node_files); do
         [[ -f "$f" ]] || continue
         if [[ "$fmt" == "clash" ]]; then
             if item="$(_clash_node "$f")"; then

@@ -23,12 +23,20 @@ node_env_files() {
 node_file()   { printf '%s/%s_%s.env' "$XHY_NODES" "$1" "$2"; }
 node_frag()   { printf '%s/%s_%s.json' "$XHY_CONFDIR" "$1" "$2"; }
 node_exists() { [[ -f "$(node_file "$1" "$2")" ]]; }
-node_count()  { node_env_files | wc -l; }
+# Native Hysteria is visible to clients and the firewall, never to Xray rendering.
+client_node_files() {
+    local f
+    node_env_files
+    for f in "$XHY_ETC/native"/native_{8443,8444}.env; do
+        if [[ -s "$f" ]]; then printf '%s\n' "$f"; fi
+    done
+}
+node_count()  { client_node_files | wc -l; }
 
 # A port must be unique across ALL modes, not just within one mode.
 port_used_by_node() {
     local p="$1" f v
-    for f in $(node_env_files); do
+    for f in $(client_node_files); do
         [[ -f "$f" ]] || continue
         v="$(grep -m1 '^PORT=' "$f" 2>/dev/null | cut -d= -f2- || true)"
         if [[ "$v" == "$p" ]]; then basename "$f" .env; return 0; fi
@@ -957,7 +965,7 @@ node_list() {
     local f mode port uuid sec created
     printf '%-10s %-7s %-6s %-38s %-10s %s\n' "模式" "端口" "公网" "UUID" "安全" "创建时间"
     printf '%s\n' "--------------------------------------------------------------------------------------------"
-    for f in $(node_env_files); do
+    for f in $(client_node_files); do
         [[ -f "$f" ]] || continue
         node_load "$f"
         printf '%-10s %-7s %-6s %-38s %-10s %s\n' \

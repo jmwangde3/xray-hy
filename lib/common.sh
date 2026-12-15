@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # xray-hy / common helpers. Sourced by the entrypoint, never executed directly.
 
-XHY_VERSION="${XHY_VERSION:-2.0.0}"
+XHY_VERSION="${XHY_VERSION:-2.1.0}"
 # 单文件发布时由 build.sh 写入真实构建号；仓库内运行就是 dev。
 XHY_BUILD="${XHY_BUILD:-dev}"
 
@@ -17,7 +17,7 @@ XHY_SELF="${XHY_SELF:-/usr/local/bin/xhy}"
 XHY_HOME="${XHY_HOME:-$XHY_APP_DIR}"
 # 单文件发布物地址。prelude（单文件本体内）会给出同名变量；库层也留默认值，
 # 这样 test/ 与仓库入口直接 source lib/ 时不会在 set -u 下炸掉。
-XHY_INSTALL_URL="${XHY_INSTALL_URL:-https://github.com/jmwangde3/xray-hy/releases/latest/download/install.sh}"
+XHY_INSTALL_URL="${XHY_INSTALL_URL:-https://raw.githubusercontent.com/jmwangde3/xray-hy/main/install.sh}"
 
 # 命令入口自愈：旧版本把 /usr/local/bin/xhy 留成软链（指向已失效的本体或旧仓库）。
 # 直装成文件前必须先摘掉软链，否则 install -m / mv 会顺着软链写进旧本体。
@@ -61,9 +61,9 @@ CF_BIN="${CF_BIN:-/usr/local/bin/cloudflared}"
 #   >= v26.10.31  Xray disables MPTCP by default (XTLS#7291 / CVE-2026-98432,
 #                 CVSS 9.8): Go 1.24+ otherwise exposes a remotely root-able
 #                 MPTCP listener.
-# We pin v26.3.27 by default for client compatibility and mitigate the MPTCP
+# We pin v26.7.28 by default for client compatibility and mitigate the MPTCP
 # exposure at the kernel level with net.mptcp.enabled=0 (hardening.sh).
-XHY_PINNED_VERSION="v26.3.27"
+XHY_PINNED_VERSION="v26.7.28"
 XHY_PQ_BREAK_VERSION="v26.9.8"
 XHY_MPTCP_FIXED_VERSION="v26.10.31"
 XHY_RELEASE_DL="https://github.com/XTLS/Xray-core/releases/download"

@@ -2,6 +2,11 @@
 
 版本号规则见 README「版本号与发布」；改版本号请用 `tools/bump-version.sh`。
 
+## v2.1.0 — 2026-12-16
+
+- 新机默认创建 REALITY 443、独立 Hy2 8443 和可选 WARP，住宅 Hy2 与 TikTok 中继可填写或回车跳过。新增 xhy profile 和 install --base。
+- 更新中文安装说明和单文件下载入口，固定 Xray v26.7.28，补充日本地区候选和 OpenRC、systemd 服务管理。
+
 ## v2.0.0 — 2026-12-16
 
 - REALITY 只复核本机与地区名单。xhy scan 移除 CIDR 和旧缓存操作，按 TLS 握手耗时列出前三项。新增 xhy target check 只读校验。

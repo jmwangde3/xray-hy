@@ -20,7 +20,7 @@
 # ===========================================================================
 
 XHY_APP_DIR="${XHY_APP_DIR:-/usr/local/lib/xray-hy}"
-XHY_INSTALL_URL="${XHY_INSTALL_URL:-https://github.com/jmwangde3/xray-hy/releases/latest/download/install.sh}"
+XHY_INSTALL_URL="${XHY_INSTALL_URL:-https://raw.githubusercontent.com/jmwangde3/xray-hy/main/install.sh}"
 export XHY_APP_DIR XHY_INSTALL_URL
 
 _xhy_say() { printf '%s\n' "$*"; }
@@ -144,7 +144,7 @@ fi
 # ===========================================================================
 set -Eeuo pipefail
 
-XHY_VERSION="2.0.0"
+XHY_VERSION="2.1.0"
 XHY_BUILD="__XHY_BUILD__"
 
 # relay 渲染契约版本。改了 lib/relay.sh / nodes.sh 的 config 生成逻辑、

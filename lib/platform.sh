@@ -130,14 +130,15 @@ ensure_deps() {
     local missing=() want=(bash ca-certificates curl openssl coreutils)
     case "$XHY_DISTRO" in
         alpine) want+=(iptables ip6tables unzip) ;;
-        debian) want+=(iptables unzip procps) ;;
-        rhel)   want+=(iptables unzip procps-ng) ;;
+        debian) want+=(iptables unzip procps iproute2) ;;
+        rhel)   want+=(iptables unzip procps-ng iproute) ;;
     esac
     local c
     for c in "${want[@]}"; do
         case "$c" in
             coreutils) have_cmd sha256sum || missing+=("$c") ;;
-            procps|procps-ng) have_cmd ss || missing+=("$c") ;;
+            procps|procps-ng) have_cmd pgrep || missing+=("$c") ;;
+            iproute|iproute2) have_cmd ss || missing+=("$c") ;;
             *) have_cmd "$c" || missing+=("$c") ;;
         esac
     done

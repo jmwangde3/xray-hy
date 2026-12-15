@@ -15,7 +15,7 @@ _link_host() {
 # 不是节点。旧版 link_all 把 *.env 全遍历，遇到 relay.env 会让 link_uri 报
 # 「未知模式」并把 xhy link --qr 整个退出码带成 1（落地机必现）。
 # v1.14.2 起统一走 nodes.sh 的 node_env_files()，避免两套过滤逻辑漂移。
-link_node_files() { node_env_files; }
+link_node_files() { client_node_files; }
 
 link_uri() {
     local envf="$1" host_ov="${2:-}" host="" q="" name=""
@@ -44,10 +44,13 @@ link_uri() {
                 q="encryption=none&security=reality&type=xhttp&path=$(url_encode "$NODE_PATH")&host=$(url_encode "$NODE_HOST")&mode=auto&sni=$(url_encode "$SNI")&fp=chrome&pbk=$(url_encode "$PUBLIC_KEY")&sid=$(url_encode "$SHORT_ID")"
             fi
             printf 'vless://%s@%s:%s?%s#%s\n' "$UUID" "$host" "$PORT" "$q" "$name" ;;
-        hy2)
+        hy2|native)
             host="$(_link_host "$NODE_HOST")"
-            # Self-signed cert: pin its SHA-256 instead of insecure=1.
-            q="pinSHA256=$(url_encode "$PIN_B64")&sni=$(url_encode "$SNI")"
+            local pin="$PIN_B64"
+            if [[ "$MODE" == native ]]; then pin="$PIN_HEX"; fi
+            q="pinSHA256=$(url_encode "$pin")&sni=$(url_encode "$SNI")"
+            # Official Hy2 checks the digest separately from the system CA chain.
+            if [[ "$MODE" == native ]]; then q+="&insecure=1"; fi
             printf 'hysteria2://%s@%s:%s?%s#%s\n' \
                 "$(url_encode "$AUTH")" "$host" "$PORT" "$q" "$name" ;;
         *) err "未知模式: $MODE"; return 1 ;;
@@ -72,7 +75,11 @@ link_from_env() {
     printf '  节点     : %s_%s\n' "$MODE" "$PORT"
     printf '  地址     : %s\n' "${NODE_HOST:-$CF_DOMAIN}"
     printf '  端口     : %s\n' "$PORT"
-    printf '  UUID     : %s\n' "$UUID"
+    if [[ "$MODE" == native ]]; then
+        printf '  Hy2 UDP  : %s\n  SHA256   : %s\n' "$PORT" "$PIN_HEX"
+    else
+        printf '  UUID     : %s\n' "$UUID"
+    fi
     [[ -n "${NODE_PATH:-}" ]] && printf '  路径     : %s\n' "$NODE_PATH"
     [[ -n "${SNI:-}" ]]       && printf '  SNI      : %s\n' "$SNI"
     [[ -n "${TARGET:-}" ]]    && printf '  Target   : %s\n' "$TARGET"

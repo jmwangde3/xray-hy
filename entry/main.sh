@@ -128,7 +128,9 @@ xray-hy $XHY_VERSION - modular Xray deployment manager (Debian/Ubuntu, Alpine, R
 Usage: xhy <command> [options]
 
   Install & check
-    install                     Full init (script, deps, Xray, service, BBR, firewall)
+    install [--base]            Fresh host gets REALITY, native Hy2 and optional egress
+    profile                     Add missing defaults and prompt for upstreams
+    link native PORT            Show a native Hy2 link (del native PORT removes it)
     preflight                   Pre-install checks (ports/disk/kernel/network/deps)
     check                       Environment report
     version                     Show script version
@@ -214,7 +216,7 @@ Usage: xhy <command> [options]
     update script --yes [--allow-major]   Non-interactive (major bump needs flag)
 
   Backup, export & disk
-    backup [--out FILE]         Back up /etc/xray-hy (per-file SHA256 list)
+    backup [--out FILE]         Back up Xray config (excludes native Hy2 and WARP keys)
     restore <file>              Verify then restore (auto rollback on failure)
     clean [backups|snapshots|tarballs|tmp|all|purge]  Drop old core backups / snapshots; purge = wipe ALL (before imaging)
                                 A full root fs makes sshd unreachable while the
@@ -261,7 +263,9 @@ xray-hy $XHY_VERSION - 模块化 Xray 部署管理 (Debian/Ubuntu, Alpine, RHEL 
 用法: xhy <命令> [选项]
 
   安装与检查
-    install                     完整初始化（脚本本体、依赖、Xray、服务、BBR、防火墙）
+    install [--base]            新机默认加 REALITY、独立 Hy2 和可选出口，--base 仅装基础组件
+    profile                     补装缺少的默认服务，按提示填写或跳过上游
+    link native 端口            查看独立 Hy2 链接，del native 端口 可删除
     preflight                   安装前预检（端口/磁盘/内核/网络/依赖）
     check                       环境自检报告
     version                     显示脚本版本
@@ -340,7 +344,7 @@ xray-hy $XHY_VERSION - 模块化 Xray 部署管理 (Debian/Ubuntu, Alpine, RHEL 
     update script --yes [--allow-major]   非交互更新（跨主版本需 --allow-major）
 
   备份、导出与磁盘
-    backup [--out FILE]              备份 /etc/xray-hy（内含逐文件 SHA256 清单）
+    backup [--out FILE]              备份 Xray 配置（不含独立 Hy2 和 WARP 私钥）
     restore <备份文件>               校验清单后还原（先备份现状，失败自动回滚）
     clean [backups|snapshots|tarballs|tmp|all|purge]  清理旧核心二进制 / 旧快照 / 旧打包备份；purge 全清含凭证快照（做镜像前必用）
                                      根分区满时 sshd 会连不上、而代理仍在工作；
@@ -389,6 +393,12 @@ default_port() {
 
 cmd_install() {
     need_root
+    local fresh=0
+    [[ $# == 0 || ( $# == 1 && "$1" == --base ) ]] || { err "xhy install [--base]"; return 1; }
+    if [[ $# == 0 && -z "$(state_get INSTALLED '')" && ! -s "$XHY_ETC/config.json" &&
+          ! -e "$XHY_NODES/relay.env" && ! -e "$XHY_NODES/warp.env" && "$(node_count)" -eq 0 ]]; then
+        fresh=1
+    fi
     detect_platform
     xhy_lang_banner
     printf '\n'
@@ -406,7 +416,7 @@ cmd_install() {
         create_symlink
     fi
     stage 3 7 "创建数据目录"
-    init_dirs
+    init_dirs || return 1
     if [[ -z "$(state_get DUAL_STACK '')" && -n "$(public_ip6 || true)" ]]; then
         state_set DUAL_STACK on
         ok "检测到 IPv6 出口，新节点默认双栈监听 (::)（xhy config set DUAL_STACK off 可改回）"
@@ -423,9 +433,9 @@ cmd_install() {
         xray_set_channel pinned
     fi
     ver="$(xray_resolve_version)"
-    xray_install "$ver"
+    xray_install "$ver" || return 1
     stage 5 7 "安装服务与开机自启"
-    install_xray_service
+    install_xray_service || return 1
 
     stage 6 7 "内核网络优化与防火墙"
     if confirm "启用 BBR 与内核网络优化？" "y"; then
@@ -438,15 +448,20 @@ cmd_install() {
     if confirm "配置防火墙（safe 模式：SSH 防爆破 + 放行节点端口，不改动现有规则）？" "y"; then
         state_set FIREWALL_MODE safe
         state_set SSH_GUARD on
-        firewall_apply safe
+        firewall_apply safe || return 1
     fi
 
     stage 7 7 "渲染配置并启动服务"
-    rebuild_config
+    rebuild_config || return 1
     xray_config_test || die "初始配置校验失败"
     svc_start "$SVC_XRAY" || die "Xray 启动失败，查看 $XHY_LOGDIR/xray.err"
-    state_set INSTALLED "$(date -Is)"
-    ok "安装完成。现在可用 xhy add reality 添加第一个节点，或直接输入 xhy 打开菜单。"
+    state_set INSTALLED "$(date -Is)" || return 1
+    if (( fresh )); then
+        cmd_profile
+    else
+        warp_say ok '基础安装完成。用 xhy profile 补装默认服务，xhy 打开菜单。' \
+            'Base install complete. Run xhy profile to add defaults or xhy for the menu.'
+    fi
 }
 
 cmd_add_interactive() {
@@ -657,13 +672,15 @@ cmd_link() {
     local mode="${pos[0]}" port=""
     (( ${#pos[@]} > 1 )) && port="${pos[1]}"
     f="$(node_file "$mode" "$port")"
+    if [[ "$mode" == native ]] && valid_port "$port"; then f="$XHY_ETC/native/native_$port.env"; fi
     [[ -f "$f" ]] || die "节点不存在: ${mode}_${port}"
     link_from_env "$f"
 }
 
 cmd_uninstall() {
     need_root
-    warn "这将停止 Xray / cloudflared 服务并移除 xray-hy 的开机项与防火墙链。"
+    warp_say warn '将停止本脚本管理的 Xray、Tunnel、Hy2 和 WARP，移除开机项和防火墙链。' \
+        'Stop managed Xray, Tunnel, Hy2 and WARP services and remove startup and firewall rules.'
     confirm "确定卸载？" "n" || { info "已取消"; return 0; }
     svc_stop "$SVC_CF"; svc_stop "$SVC_XRAY"
     svc_disable "$SVC_CF"; svc_disable "$SVC_XRAY"
@@ -673,8 +690,11 @@ cmd_uninstall() {
           /etc/init.d/xray-hy /etc/init.d/xray-hy-firewall \
           /usr/local/lib/xray-hy/tunnel-run /usr/local/bin/xhy \
           "$XHY_SELF" /etc/sysctl.d/90-xray-hy.conf /etc/modules-load.d/xray-hy.conf
-    # 扫描器是下载来的独立工具，不在 git 工作树里，卸载时单独清。
-    rm -rf "$XHY_TOOLS_DIR"
+    local p
+    for p in 8443 8444; do
+        if [[ -f "$XHY_ETC/native/native_$p.env" ]]; then proxy_remove "xhy-hy2-$p" || return 1; fi
+    done
+    if [[ -f "$XHY_NODES/warp.env" ]]; then warp_service_remove || return 1; fi
     # 仓库内运行时 XHY_APP_DIR 就是工作树：只删入口，不碰 conf/ 和目录本身。
     if [[ "${XHY_DEV:-0}" != "1" ]]; then
         rm -rf "$XHY_APP_DIR/conf"
@@ -682,7 +702,11 @@ cmd_uninstall() {
     fi
     [[ "$XHY_INIT" == "systemd" ]] && systemctl daemon-reload
     if confirm "同时删除 Xray 二进制与所有节点配置/凭证？" "n"; then
-        rm -f "$XRAY_BIN" "$CF_BIN"
+        if [[ -f "$XHY_NODES/warp.env" ]]; then
+            rm -f "$WARP_BIN"
+            rm -rf "$WARP_DIR"
+        fi
+        rm -f "$XRAY_BIN" "$CF_BIN" "$HY_BIN"
         rm -rf "$XRAY_ASSET" "$XHY_ETC"
         ok "配置与凭证已删除"
     else
@@ -785,6 +809,7 @@ main() {
     fi
     need_root
     detect_platform
+    if [[ "$cmd" == preflight ]]; then preflight_check; return; fi
     acquire_lock
     trap release_lock EXIT
 
@@ -805,8 +830,8 @@ main() {
                 fi
             fi ;;
         lang)       cmd_lang "$@" ;;
-        install)    cmd_install ;;
-        preflight)  preflight_check ;;
+        install)    cmd_install "$@" ;;
+        profile)    cmd_profile ;;
         check)      self_check ;;
         menu|--menu) cmd_menu ;;
         add)        cmd_add "$@" ;;
@@ -815,7 +840,9 @@ main() {
         export)     cmd_export "$@" ;;
         backup)     backup_create "$@" ;;
         restore)    backup_restore "${1:?用法: xhy restore <备份文件>}" ;;
-        del)        if [[ -z "${1:-}" ]]; then
+        del)        if [[ "${1:-}" == native ]]; then
+                        native_del "${2:-}"
+                    elif [[ -z "${1:-}" ]]; then
                         # 不带参数：列出节点编号让人选，避免盲猜 mode/port
                         if node_pick; then
                             if confirm "确认删除节点 ${MODE}_${PORT}？恢复需 xhy rollback" "n"; then

@@ -452,6 +452,11 @@ self_check() {
     else
         warn "尚未安装或未生成配置"
     fi
+    local p
+    for p in 8443 8444; do
+        [[ -f "$XHY_ETC/native/native_$p.env" ]] || continue
+        if native_ready "$p"; then ok "Hy2 UDP/$p OK"; else warn "Hy2 UDP/$p DOWN"; fi
+    done
     if svc_active "$SVC_XRAY" 2>/dev/null; then ok "Xray 服务: 运行中"; else warn "Xray 服务: 未运行"; fi
     if [[ -x "$CF_BIN" ]] && svc_active "$SVC_CF" 2>/dev/null; then ok "CF Tunnel: 运行中"; fi
     printf '======================================\n\n'

@@ -356,7 +356,7 @@ hy2_gen_cert() {
     local port="$1" sni="$2" crt key pin_b64 pin_hex
     crt="$XHY_CERTS/hy2_${port}.crt"
     key="$XHY_CERTS/hy2_${port}.key"
-    install -d -m 0700 "$XHY_CERTS"
+    mkdir -p "$XHY_CERTS" && chmod 0700 "$XHY_CERTS" || return 1
     have_cmd openssl || die "生成 Hysteria2 证书需要 openssl"
     if ! openssl req -x509 -nodes -newkey ec \
             -pkeyopt ec_paramgen_curve:prime256v1 \

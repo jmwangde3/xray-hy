@@ -5,7 +5,7 @@
 # 口径：**字段被接受 ≠ 运行时生效**（2026-11-07 定）
 # ============================================================================
 #
-# Xray 26.3.27（XHY_PINNED_VERSION）与 26.10.31 都接受七字段完整写法
+# Xray 26.7.28（XHY_PINNED_VERSION）与 26.10.31 都接受七字段完整写法
 # （tcpFastOpen / tcpNoDelay / tcpKeepAliveIdle / tcpUserTimeout /
 #  tcpcongestion / tcpMptcp / tcpFastOpenQueueLength），`xray run -test`
 # 输出 Configuration OK、EXIT=0、无 unknown field。任何「Xray 不支持某字段」

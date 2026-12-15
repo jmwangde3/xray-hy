@@ -295,3 +295,60 @@ config_reload() {
     svc_restart "$SVC_XRAY" || { err "Xray 重启失败，查看 $XHY_LOGDIR/xray.err"; return 1; }
     ok "配置已重载"
 }
+
+# Separate foreground services. Neither unit contains user credentials.
+proxy_unit_path() {
+    if [[ "$XHY_INIT" == systemd ]]; then
+        printf '/etc/systemd/system/%s.service' "$1"
+    else
+        printf '/etc/init.d/%s' "$1"
+    fi
+}
+
+proxy_unit() {
+    local name="$1" bin="$2" args="$3"
+    if [[ "$XHY_INIT" == systemd ]]; then
+        cat <<EOF
+[Unit]
+Description=$name for xray-hy
+After=network-online.target
+Wants=network-online.target
+[Service]
+ExecStart=$bin $args
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=1048576
+[Install]
+WantedBy=multi-user.target
+EOF
+    else
+        cat <<EOF
+#!/sbin/openrc-run
+name="$name"
+supervisor="supervise-daemon"
+command="$bin"
+command_args="$args"
+pidfile="/run/$name.pid"
+respawn_delay=5
+respawn_max=0
+depend() {
+    need net
+    after firewall
+}
+EOF
+    fi
+}
+
+proxy_install() {
+    local mode=0755
+    [[ "$XHY_INIT" == systemd ]] && mode=0644
+    proxy_unit "$@" | atomic_write "$(proxy_unit_path "$1")" "$mode" || return 1
+    svc_enable "$1"
+}
+
+proxy_remove() {
+    svc_stop "$1"
+    svc_disable "$1"
+    rm -f "$(proxy_unit_path "$1")" || return 1
+    if [[ "$XHY_INIT" == systemd ]]; then systemctl daemon-reload; fi
+}

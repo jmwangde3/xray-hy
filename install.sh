@@ -20,7 +20,7 @@
 # ===========================================================================
 
 XHY_APP_DIR="${XHY_APP_DIR:-/usr/local/lib/xray-hy}"
-XHY_INSTALL_URL="${XHY_INSTALL_URL:-https://github.com/jmwangde3/xray-hy/releases/latest/download/install.sh}"
+XHY_INSTALL_URL="${XHY_INSTALL_URL:-https://raw.githubusercontent.com/jmwangde3/xray-hy/main/install.sh}"
 export XHY_APP_DIR XHY_INSTALL_URL
 
 _xhy_say() { printf '%s\n' "$*"; }
@@ -144,8 +144,8 @@ fi
 # ===========================================================================
 set -Eeuo pipefail
 
-XHY_VERSION="2.0.0"
-XHY_BUILD="e8353ed27f7a"
+XHY_VERSION="2.1.0"
+XHY_BUILD="0c1a803d69e1"
 
 # relay 渲染契约版本。改了 lib/relay.sh / nodes.sh 的 config 生成逻辑、
 # 或新增「函数体没变但 config.json 必须重建」的字段时，手工 +1。
@@ -180,7 +180,7 @@ fi
 # ===================== lib/common.sh =====================
 # xray-hy / common helpers. Sourced by the entrypoint, never executed directly.
 
-XHY_VERSION="${XHY_VERSION:-2.0.0}"
+XHY_VERSION="${XHY_VERSION:-2.1.0}"
 # 单文件发布时由 build.sh 写入真实构建号；仓库内运行就是 dev。
 XHY_BUILD="${XHY_BUILD:-dev}"
 
@@ -196,7 +196,7 @@ XHY_SELF="${XHY_SELF:-/usr/local/bin/xhy}"
 XHY_HOME="${XHY_HOME:-$XHY_APP_DIR}"
 # 单文件发布物地址。prelude（单文件本体内）会给出同名变量；库层也留默认值，
 # 这样 test/ 与仓库入口直接 source lib/ 时不会在 set -u 下炸掉。
-XHY_INSTALL_URL="${XHY_INSTALL_URL:-https://github.com/jmwangde3/xray-hy/releases/latest/download/install.sh}"
+XHY_INSTALL_URL="${XHY_INSTALL_URL:-https://raw.githubusercontent.com/jmwangde3/xray-hy/main/install.sh}"
 
 # 命令入口自愈：旧版本把 /usr/local/bin/xhy 留成软链（指向已失效的本体或旧仓库）。
 # 直装成文件前必须先摘掉软链，否则 install -m / mv 会顺着软链写进旧本体。
@@ -240,9 +240,9 @@ CF_BIN="${CF_BIN:-/usr/local/bin/cloudflared}"
 #   >= v26.10.31  Xray disables MPTCP by default (XTLS#7291 / CVE-2026-98432,
 #                 CVSS 9.8): Go 1.24+ otherwise exposes a remotely root-able
 #                 MPTCP listener.
-# We pin v26.3.27 by default for client compatibility and mitigate the MPTCP
+# We pin v26.7.28 by default for client compatibility and mitigate the MPTCP
 # exposure at the kernel level with net.mptcp.enabled=0 (hardening.sh).
-XHY_PINNED_VERSION="v26.3.27"
+XHY_PINNED_VERSION="v26.7.28"
 XHY_PQ_BREAK_VERSION="v26.9.8"
 XHY_MPTCP_FIXED_VERSION="v26.10.31"
 XHY_RELEASE_DL="https://github.com/XTLS/Xray-core/releases/download"
@@ -1054,7 +1054,7 @@ xhy_lang_banner() {
 # 口径：**字段被接受 ≠ 运行时生效**（2026-11-07 定）
 # ============================================================================
 #
-# Xray 26.3.27（XHY_PINNED_VERSION）与 26.10.31 都接受七字段完整写法
+# Xray 26.7.28（XHY_PINNED_VERSION）与 26.10.31 都接受七字段完整写法
 # （tcpFastOpen / tcpNoDelay / tcpKeepAliveIdle / tcpUserTimeout /
 #  tcpcongestion / tcpMptcp / tcpFastOpenQueueLength），`xray run -test`
 # 输出 Configuration OK、EXIT=0、无 unknown field。任何「Xray 不支持某字段」
@@ -1417,14 +1417,15 @@ ensure_deps() {
     local missing=() want=(bash ca-certificates curl openssl coreutils)
     case "$XHY_DISTRO" in
         alpine) want+=(iptables ip6tables unzip) ;;
-        debian) want+=(iptables unzip procps) ;;
-        rhel)   want+=(iptables unzip procps-ng) ;;
+        debian) want+=(iptables unzip procps iproute2) ;;
+        rhel)   want+=(iptables unzip procps-ng iproute) ;;
     esac
     local c
     for c in "${want[@]}"; do
         case "$c" in
             coreutils) have_cmd sha256sum || missing+=("$c") ;;
-            procps|procps-ng) have_cmd ss || missing+=("$c") ;;
+            procps|procps-ng) have_cmd pgrep || missing+=("$c") ;;
+            iproute|iproute2) have_cmd ss || missing+=("$c") ;;
             *) have_cmd "$c" || missing+=("$c") ;;
         esac
     done
@@ -1869,7 +1870,7 @@ hy2_gen_cert() {
     local port="$1" sni="$2" crt key pin_b64 pin_hex
     crt="$XHY_CERTS/hy2_${port}.crt"
     key="$XHY_CERTS/hy2_${port}.key"
-    install -d -m 0700 "$XHY_CERTS"
+    mkdir -p "$XHY_CERTS" && chmod 0700 "$XHY_CERTS" || return 1
     have_cmd openssl || die "生成 Hysteria2 证书需要 openssl"
     if ! openssl req -x509 -nodes -newkey ec \
             -pkeyopt ec_paramgen_curve:prime256v1 \
@@ -2187,6 +2188,63 @@ config_reload() {
     ok "配置已重载"
 }
 
+# Separate foreground services. Neither unit contains user credentials.
+proxy_unit_path() {
+    if [[ "$XHY_INIT" == systemd ]]; then
+        printf '/etc/systemd/system/%s.service' "$1"
+    else
+        printf '/etc/init.d/%s' "$1"
+    fi
+}
+
+proxy_unit() {
+    local name="$1" bin="$2" args="$3"
+    if [[ "$XHY_INIT" == systemd ]]; then
+        cat <<EOF
+[Unit]
+Description=$name for xray-hy
+After=network-online.target
+Wants=network-online.target
+[Service]
+ExecStart=$bin $args
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=1048576
+[Install]
+WantedBy=multi-user.target
+EOF
+    else
+        cat <<EOF
+#!/sbin/openrc-run
+name="$name"
+supervisor="supervise-daemon"
+command="$bin"
+command_args="$args"
+pidfile="/run/$name.pid"
+respawn_delay=5
+respawn_max=0
+depend() {
+    need net
+    after firewall
+}
+EOF
+    fi
+}
+
+proxy_install() {
+    local mode=0755
+    [[ "$XHY_INIT" == systemd ]] && mode=0644
+    proxy_unit "$@" | atomic_write "$(proxy_unit_path "$1")" "$mode" || return 1
+    svc_enable "$1"
+}
+
+proxy_remove() {
+    svc_stop "$1"
+    svc_disable "$1"
+    rm -f "$(proxy_unit_path "$1")" || return 1
+    if [[ "$XHY_INIT" == systemd ]]; then systemctl daemon-reload; fi
+}
+
 # ===================== lib/hardening.sh =====================
 # xray-hy / kernel tuning (BBR + MPTCP), dual-stack firewall, SSH guard.
 # Both iptables and ip6tables get the SAME policy: an IPv6 hole would let an
@@ -2437,7 +2495,7 @@ firewall_node_ports() {
 # freshly created hy2 node looks "up" but never connects.
 firewall_udp_ports() {
     local f p public proto
-    for f in $(node_env_files); do
+    for f in $(client_node_files); do
         [[ -f "$f" ]] || continue
         public="$(grep -m1 '^PUBLIC=' "$f" 2>/dev/null | cut -d= -f2- || true)"
         [[ "$public" == "0" ]] && continue
@@ -3060,12 +3118,20 @@ node_env_files() {
 node_file()   { printf '%s/%s_%s.env' "$XHY_NODES" "$1" "$2"; }
 node_frag()   { printf '%s/%s_%s.json' "$XHY_CONFDIR" "$1" "$2"; }
 node_exists() { [[ -f "$(node_file "$1" "$2")" ]]; }
-node_count()  { node_env_files | wc -l; }
+# Native Hysteria is visible to clients and the firewall, never to Xray rendering.
+client_node_files() {
+    local f
+    node_env_files
+    for f in "$XHY_ETC/native"/native_{8443,8444}.env; do
+        if [[ -s "$f" ]]; then printf '%s\n' "$f"; fi
+    done
+}
+node_count()  { client_node_files | wc -l; }
 
 # A port must be unique across ALL modes, not just within one mode.
 port_used_by_node() {
     local p="$1" f v
-    for f in $(node_env_files); do
+    for f in $(client_node_files); do
         [[ -f "$f" ]] || continue
         v="$(grep -m1 '^PORT=' "$f" 2>/dev/null | cut -d= -f2- || true)"
         if [[ "$v" == "$p" ]]; then basename "$f" .env; return 0; fi
@@ -3994,7 +4060,7 @@ node_list() {
     local f mode port uuid sec created
     printf '%-10s %-7s %-6s %-38s %-10s %s\n' "模式" "端口" "公网" "UUID" "安全" "创建时间"
     printf '%s\n' "--------------------------------------------------------------------------------------------"
-    for f in $(node_env_files); do
+    for f in $(client_node_files); do
         [[ -f "$f" ]] || continue
         node_load "$f"
         printf '%-10s %-7s %-6s %-38s %-10s %s\n' \
@@ -4075,7 +4141,7 @@ _link_host() {
 # 不是节点。旧版 link_all 把 *.env 全遍历，遇到 relay.env 会让 link_uri 报
 # 「未知模式」并把 xhy link --qr 整个退出码带成 1（落地机必现）。
 # v1.14.2 起统一走 nodes.sh 的 node_env_files()，避免两套过滤逻辑漂移。
-link_node_files() { node_env_files; }
+link_node_files() { client_node_files; }
 
 link_uri() {
     local envf="$1" host_ov="${2:-}" host="" q="" name=""
@@ -4104,10 +4170,13 @@ link_uri() {
                 q="encryption=none&security=reality&type=xhttp&path=$(url_encode "$NODE_PATH")&host=$(url_encode "$NODE_HOST")&mode=auto&sni=$(url_encode "$SNI")&fp=chrome&pbk=$(url_encode "$PUBLIC_KEY")&sid=$(url_encode "$SHORT_ID")"
             fi
             printf 'vless://%s@%s:%s?%s#%s\n' "$UUID" "$host" "$PORT" "$q" "$name" ;;
-        hy2)
+        hy2|native)
             host="$(_link_host "$NODE_HOST")"
-            # Self-signed cert: pin its SHA-256 instead of insecure=1.
-            q="pinSHA256=$(url_encode "$PIN_B64")&sni=$(url_encode "$SNI")"
+            local pin="$PIN_B64"
+            if [[ "$MODE" == native ]]; then pin="$PIN_HEX"; fi
+            q="pinSHA256=$(url_encode "$pin")&sni=$(url_encode "$SNI")"
+            # Official Hy2 checks the digest separately from the system CA chain.
+            if [[ "$MODE" == native ]]; then q+="&insecure=1"; fi
             printf 'hysteria2://%s@%s:%s?%s#%s\n' \
                 "$(url_encode "$AUTH")" "$host" "$PORT" "$q" "$name" ;;
         *) err "未知模式: $MODE"; return 1 ;;
@@ -4132,7 +4201,11 @@ link_from_env() {
     printf '  节点     : %s_%s\n' "$MODE" "$PORT"
     printf '  地址     : %s\n' "${NODE_HOST:-$CF_DOMAIN}"
     printf '  端口     : %s\n' "$PORT"
-    printf '  UUID     : %s\n' "$UUID"
+    if [[ "$MODE" == native ]]; then
+        printf '  Hy2 UDP  : %s\n  SHA256   : %s\n' "$PORT" "$PIN_HEX"
+    else
+        printf '  UUID     : %s\n' "$UUID"
+    fi
     [[ -n "${NODE_PATH:-}" ]] && printf '  路径     : %s\n' "$NODE_PATH"
     [[ -n "${SNI:-}" ]]       && printf '  SNI      : %s\n' "$SNI"
     [[ -n "${TARGET:-}" ]]    && printf '  Target   : %s\n' "$TARGET"
@@ -4212,11 +4285,14 @@ _clash_node() {
             printf '  client-fingerprint: chrome\n  servername: "%s"\n' "$SNI"
             printf '  reality-opts:\n    public-key: "%s"\n    short-id: "%s"\n' "$PUBLIC_KEY" "$SHORT_ID"
             ;;
-        hy2)
+        hy2|native)
             printf -- '- name: "%s"\n  type: hysteria2\n  server: "%s"\n  port: %s\n' "$(_export_name)" "$NODE_HOST" "$PORT"
             printf '  password: "%s"\n  sni: "%s"\n' "$AUTH" "$SNI"
-            # 自签证书：mihomo 不支持 pinSHA256，只能 skip-cert-verify。
-            printf '  skip-cert-verify: true\n'
+            if [[ "$MODE" == native ]]; then
+                printf '  fingerprint: "%s"\n' "$PIN_HEX"
+            else
+                printf '  skip-cert-verify: true\n'
+            fi
             if [[ -n "${BRUTAL_UP:-}" ]]; then
                 printf '  up: "%s"\n  down: "%s"\n' "$BRUTAL_UP" "$BRUTAL_DOWN"
             fi
@@ -4257,7 +4333,7 @@ _singbox_node() {
                 "$(json_escape "$PUBLIC_KEY")" "$(json_escape "$SHORT_ID")"
             printf '}'
             ;;
-        hy2)
+        hy2|native)
             printf '{\n'
             printf '  "type": "hysteria2",\n  "tag": "%s",\n' "$(json_escape "$(_export_name)")"
             printf '  "server": "%s",\n  "server_port": %s,\n  "password": "%s",\n' \
@@ -4267,7 +4343,13 @@ _singbox_node() {
                 local upn="${BRUTAL_UP//[!0-9]/}" downn="${BRUTAL_DOWN//[!0-9]/}"
                 printf '  "up_mbps": %s,\n  "down_mbps": %s,\n' "${upn:-0}" "${downn:-0}"
             fi
-            printf '  "tls": { "enabled": true, "server_name": "%s", "insecure": true }\n' "$(json_escape "$SNI")"
+            if [[ "$MODE" == native ]]; then
+                local cert
+                cert="$(awk '{printf "%s\\n",$0}' "$CERT_FILE")" || return 1
+                printf '  "tls": { "enabled": true, "server_name": "%s", "certificate": "%s" }\n' "$(json_escape "$SNI")" "$cert"
+            else
+                printf '  "tls": { "enabled": true, "server_name": "%s", "insecure": true }\n' "$(json_escape "$SNI")"
+            fi
             printf '}'
             ;;
         direct)
@@ -4315,7 +4397,7 @@ cmd_export() {
     else
         printf '[\n' >>"$tmp"
     fi
-    for f in $(node_env_files); do
+    for f in $(client_node_files); do
         [[ -f "$f" ]] || continue
         if [[ "$fmt" == "clash" ]]; then
             if item="$(_clash_node "$f")"; then
@@ -4768,6 +4850,242 @@ cmd_clean() {
     fi
     return 0
 }
+
+# ===================== lib/profile.sh =====================
+# New-host defaults. Native Hy2 has its own registry, separate from Xray rollback.
+HY_BIN="$XHY_APP_DIR/hysteria"
+HY_VERSION=2.14.0
+
+profile_text() {
+    if [[ "${XHY_LANG_EFFECTIVE:-zh}" == en ]]; then builtin printf '%s' "$2"
+    else builtin printf '%s' "$1"; fi
+}
+
+native_binary() (
+    local arch sha tmp
+    arch="$(warp_arch)" || return 1
+    case "$arch" in
+        amd64) sha=fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2 ;;
+        arm64) sha=e7c52241299fe85aba11e9d36e85d8d88ddbb5799ac0e33d272219d20e313bab ;;
+        *) return 1 ;;
+    esac
+    if [[ -x "$HY_BIN" && "$(sha256_file "$HY_BIN")" == "$sha" ]]; then return 0; fi
+    disk_need 30 "Hysteria $HY_VERSION" || return 1
+    tmp="$(mktemp "$HY_BIN.XXXXXX")" || return 1
+    trap 'rm -f "$tmp"' EXIT
+    info "Hysteria $HY_VERSION ($arch)"
+    fetch "https://github.com/HyNetworks/hysteria/releases/download/app/v$HY_VERSION/hysteria-linux-$arch" "$tmp" || return 1
+    [[ "$(sha256_file "$tmp")" == "$sha" ]] || { err "Hysteria SHA-256 mismatch"; return 1; }
+    chmod 0755 "$tmp" && mv -f "$tmp" "$HY_BIN"
+)
+
+native_yaml() {
+    local port="$1" cert="$2" key="$3" auth="$4" upstream="${5:-}" user="${6:-}" password="${7:-}"
+    cat <<EOF
+listen: :$port
+tls:
+  cert: "$cert"
+  key: "$key"
+auth:
+  type: password
+  password: "$auth"
+quic:
+  initStreamReceiveWindow: 8388608
+  maxStreamReceiveWindow: 8388608
+  initConnReceiveWindow: 20971520
+  maxConnReceiveWindow: 20971520
+  maxIdleTimeout: 120s
+  keepAlivePeriod: 10s
+  disablePathMTUDiscovery: false
+  bbrProfile: standard
+ignoreClientBandwidth: true
+EOF
+    [[ -n "$upstream" ]] || return 0
+    cat <<EOF
+outbounds:
+  - name: residential
+    type: socks5
+    socks5:
+      addr: "$(json_escape "$upstream")"
+      username: "$(json_escape "$user")"
+      password: "$(json_escape "$password")"
+acl:
+  rules:
+    - outbound: direct
+      match: dst.port == 53
+    - outbound: residential
+EOF
+}
+
+native_ready() { svc_active "xhy-hy2-$1" && port_busy "$1" udp; }
+
+native_start() (
+    umask 077
+    local p="$1" host="$2" svc="xhy-hy2-$1" dir="$XHY_ETC/native" sni=www.bing.com
+    local envf="$dir/native_$p.env" cfg="$dir/$p.yaml" crt key pin64 pinhex auth pair i
+    local XHY_CERTS="$dir"
+    shift 2
+    if [[ -f "$envf" ]] && native_ready "$p"; then return 0; fi
+    if port_busy "$p" udp || node_exists hy2 "$p" ||
+       [[ ! -f "$envf" && -e "$(proxy_unit_path "$svc")" ]]; then
+        err "UDP/$p or $svc already in use"
+        return 1
+    fi
+    native_binary || return 1
+    if [[ ! -f "$envf" ]]; then
+        [[ "$p" == 8443 || ( "$p" == 8444 && -n "${1:-}" ) ]] || return 1
+        mkdir -p "$dir" && chmod 0700 "$dir" || return 1
+        pair="$(hy2_gen_cert "$p" "$sni")" || return 1
+        read -r crt key pin64 pinhex <<<"$pair"
+        auth="$(rand_hex 24)" || return 1
+        [[ "$pinhex" =~ ^[a-f0-9]{64}$ && -s "$key" && -n "$auth" ]] || return 1
+        native_yaml "$p" "$crt" "$key" "$auth" "$@" | atomic_write "$cfg" 0600 || return 1
+        node_save "$envf" MODE=native "PORT=$p" PUBLIC=1 PROTO=udp SECURITY=tls \
+            "NODE_HOST=$host" "SNI=$sni" "AUTH=$auth" "CERT_FILE=$crt" "KEY_FILE=$key" \
+            "PIN_HEX=$pinhex" "CREATED=$(date -Is)" || return 1
+    fi
+    [[ -s "$cfg" ]] || return 1
+    proxy_install "$svc" "$HY_BIN" "server -c $cfg" || return 1
+    if svc_restart "$svc"; then
+        for i in 1 2 3 4 5; do
+            sleep 1
+            native_ready "$p" && return 0
+        done
+    fi
+    proxy_remove "$svc"
+    return 1
+)
+
+native_del() {
+    local p="$1" dir="$XHY_ETC/native"
+    [[ "$p" == 8443 || "$p" == 8444 ]] && [[ -f "$dir/native_$p.env" ]] || return 1
+    confirm "$(profile_text "删除原生 Hy2 UDP/$p 及其凭证？" "Delete native Hy2 UDP/$p and credentials?")" n || return 0
+    proxy_remove "xhy-hy2-$p" || return 1
+    rm -f "$dir/native_$p.env" "$dir/$p.yaml" "$dir/hy2_$p.crt" "$dir/hy2_$p.key" || return 1
+    profile_firewall
+}
+
+profile_firewall() {
+    local mode
+    mode="$(state_get FIREWALL_MODE off)"
+    [[ "$mode" == off ]] || firewall_apply "$mode" --quiet
+}
+
+profile_endpoint() {
+    local hp
+    hp="$(relay_split_upstream "$1")" && relay_valid_host "${hp% *}" &&
+        [[ "${hp##* }" =~ ^[1-9][0-9]{0,4}$ ]] && valid_port "${hp##* }"
+}
+
+profile_secret() {
+    local secret=""
+    IFS= read -rs -p "$1: " secret || return 1
+    printf '\n' >&2
+    builtin printf '%s' "$secret"
+}
+
+profile_residential() {
+    local host="$1" addr user password=""
+    if [[ -f "$XHY_ETC/native/native_8444.env" ]]; then
+        native_start 8444 "$host"
+        return
+    fi
+    addr="$(ask "$(profile_text '住宅 SOCKS5 主机:端口（回车跳过）' 'Residential SOCKS5 HOST:PORT (Enter to skip)')")"
+    [[ -n "$addr" ]] || return 2
+    profile_endpoint "$addr" || { err "Invalid SOCKS5 endpoint"; return 1; }
+    user="$(ask "$(profile_text '用户名（无认证留空）' 'Username (blank for no auth)')")"
+    if [[ -n "$user" ]]; then
+        password="$(profile_secret "$(profile_text 'SOCKS5 密码' 'SOCKS5 password')")" || return 1
+        [[ -n "$password" ]] || return 1
+    fi
+    native_start 8444 "$host" "$addr" "$user" "$password"
+}
+
+profile_relay() {
+    local addr uuid
+    [[ ! -e "$XHY_NODES/relay.env" ]] || return 3
+    addr="$(ask "$(profile_text 'TikTok 明文中继，限可信链路。落地 IP:端口（回车跳过）' 'TikTok relay over trusted plaintext link. IP:PORT (Enter to skip)')")"
+    [[ -n "$addr" ]] || return 2
+    profile_endpoint "$addr" || { err "Invalid relay endpoint"; return 1; }
+    uuid="$(profile_secret "$(profile_text '落地端 UUID' 'Relay UUID')")" || return 1
+    [[ "$uuid" =~ ^[a-fA-F0-9]{8}(-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$ ]] || { err "Invalid UUID"; return 1; }
+    relay_entry --to "$addr" --uuid "$uuid" --categories tiktok --no-domains \
+        --no-geoip-us --fallback on --fallback-tag block --tfo on >/dev/null || return 1
+}
+
+profile_warp() {
+    if [[ -e "$XHY_NODES/warp.env" ]]; then
+        warp_env_load || return 3
+        if ! warp_proxy_up; then
+            [[ -s "$(warp_conf_path)" ]] && warp_service_install && warp_service_restart || return 1
+        fi
+        [[ -n "$(warp_egress_ip "$WARP_PORT")" ]] || return 1
+        if ! grep -Fq "\"tag\":\"$WARP_TAG\"" "$XHY_ETC/config.json"; then
+            warp_reapply_render || return 1
+        fi
+        return 3
+    fi
+    if [[ ! -d "$WARP_DIR" ]] && { warp_svc_installed || [[ -e "$WARP_BIN" ]]; }; then
+        warn "Existing wireproxy / WARP service"
+        return 3
+    fi
+    local reply
+    IFS= read -r -p "$(profile_text '启用 WARP 并同意 Cloudflare 服务条款（wgcf --accept-tos）？' 'Enable WARP and accept Cloudflare terms (wgcf --accept-tos)?') [Y/n] " reply || return 2
+    case "${reply,,}" in ""|y|yes) ;; *) return 2 ;; esac
+    mkdir -p "$WARP_DIR" || return 1
+    warp_cmd_on || return 1
+}
+
+profile_reality() {
+    if node_exists reality 443; then
+        svc_active "$SVC_XRAY" && port_busy 443 || return 1
+        return 3
+    fi
+    if port_busy 443; then err "TCP/443 already in use"; return 1; fi
+    node_add reality 443 --host "$1" --tfo off >/dev/null || return 1
+    local i
+    for i in 1 2 3 4 5; do
+        if svc_active "$SVC_XRAY" && port_busy 443; then return 0; fi
+        sleep 1
+    done
+    return 1
+}
+
+# Collect outcomes without leaking node links or upstream credentials.
+profile_step() {
+    local label="$1" status=0
+    shift
+    info "$label"
+    ( "$@" ) || status=$?
+    case "$status" in
+        0) label+="  $(profile_text '已就绪' 'ready')" ;;
+        2) label+="  $(profile_text '已跳过' 'skipped')" ;;
+        3) label+="  $(profile_text '保留原配置' 'kept existing configuration')" ;;
+        *) label+="  $(profile_text '失败' 'failed')"; failed=1 ;;
+    esac
+    results+=("$label")
+}
+
+cmd_profile() (
+    set +x
+    umask 077
+    local host failed=0
+    local -a results=()
+    [[ -n "$(state_get INSTALLED '')" ]] || { err "Run xhy install first"; return 1; }
+    host="$(ask "$(profile_text '客户端连接地址（公网 IP 或域名）' 'Public server IP or hostname')" "$(public_ip || true)")"
+    relay_valid_host "$host" || { err "Invalid server address"; return 1; }
+    profile_step "REALITY TCP/443" profile_reality "$host"
+    profile_step "Hy2 UDP/8443" native_start 8443 "$host"
+    profile_step "Hy2 UDP/8444 (SOCKS5)" profile_residential "$host"
+    profile_step "WARP (x.ai, grok.com)" profile_warp
+    profile_step "TikTok relay" profile_relay
+    profile_firewall || { err "xhy firewall"; failed=1; }
+    printf '\n%s\n' "$(profile_text '安装结果' 'Installation results')"
+    printf '  %s\n' "${results[@]}"
+    warp_say info '用 xhy link 查看链接，xhy profile 补装。请另行检查云安全组及上游连通性。' \
+        'Use xhy link for links or xhy profile to retry. Check cloud firewall and upstream connectivity separately.'
+    return "$failed"
+)
 
 # ===================== lib/update.sh =====================
 # xray-hy / script, core, geodata and configuration updates.
@@ -5223,6 +5541,11 @@ self_check() {
     else
         warn "尚未安装或未生成配置"
     fi
+    local p
+    for p in 8443 8444; do
+        [[ -f "$XHY_ETC/native/native_$p.env" ]] || continue
+        if native_ready "$p"; then ok "Hy2 UDP/$p OK"; else warn "Hy2 UDP/$p DOWN"; fi
+    done
     if svc_active "$SVC_XRAY" 2>/dev/null; then ok "Xray 服务: 运行中"; else warn "Xray 服务: 未运行"; fi
     if [[ -x "$CF_BIN" ]] && svc_active "$SVC_CF" 2>/dev/null; then ok "CF Tunnel: 运行中"; fi
     printf '======================================\n\n'
@@ -6732,26 +7055,12 @@ warp_conf_path() { printf '%s/wp.conf' "$WARP_DIR"; }
 warp_account_path() { printf '%s/wgcf-account.toml' "$WARP_DIR"; }
 warp_profile_path() { printf '%s/wgcf-profile.conf' "$WARP_DIR"; }
 
-warp_svc_installed() { [[ -f "/etc/init.d/$WARP_SVC" ]]; }
-
-# 所有对 init 系统的调用都必须带 9>&-：xhy 用 `exec 9>lock` + flock 持锁，而
-# openrc 的 supervise-daemon 是**常驻**的，会把 fd 9 一起继承下去 —— 于是那把锁
-# 被一个不该管配置的进程永久持有，之后任何 `xhy ...` 都卡在「另一个实例正在
-# 修改配置」。service.sh 的 svc_* 早就这么做了，这里是同一坑的第二现场。
-warp_svc() { rc-service "$@" 9>&-; }
-warp_upd() { rc-update "$@" 9>&-; }
+warp_svc_installed() { [[ -f "$(proxy_unit_path "$WARP_SVC")" ]]; }
 
 warp_proxy_up() {
-    # 服务在跑 && socks 端口在听。两者缺一都不能算健康。
-    if have_cmd rc-service; then
-        warp_svc "$WARP_SVC" status >/dev/null 2>&1 || return 1
-    else
-        pgrep -f "wireproxy -c" >/dev/null 2>&1 || return 1
-    fi
-    port_busy "$WARP_PORT"
+    svc_active "$WARP_SVC" && port_busy "$WARP_PORT"
 }
 
-# 经 socks 走一次，打印出口 IP（失败给空）
 warp_egress_ip() {
     local port="$1"
     have_cmd curl || return 0
@@ -6776,15 +7085,19 @@ warp_dl() {
 }
 
 warp_install_bin() {
-    local arch tmp url
+    local arch tmp url sha
     if [[ -x "$WARP_BIN" && "${1:-}" != "--force" ]]; then
         return 0
     fi
     arch="$(warp_arch)" || { warp_say err "不支持的架构: $(uname -m)" "unsupported arch: $(uname -m)"; return 1; }
     tmp="$(mktemp -d)" || return 1
-    url="https://github.com/pufferffish/wireproxy/releases/latest/download/wireproxy_linux_${arch}.tar.gz"
+    case "$arch" in
+        amd64) sha=e88c1d090740373fc606c1bafd81d9a5eadc642cce5667616e20e9d7a444f51c ;;
+        arm64) sha=370e00bd2167960d1ecd1c3c1439715bbaa94a0a110a2040468670c9af6021b6 ;;
+    esac
+    url="https://github.com/pufferffish/wireproxy/releases/download/v1.1.3/wireproxy_linux_${arch}.tar.gz"
     warp_say info "下载 wireproxy ($arch)" "downloading wireproxy ($arch)"
-    if ! warp_dl "$url" "$tmp/wp.tar.gz"; then
+    if ! warp_dl "$url" "$tmp/wp.tar.gz" || [[ "$(sha256_file "$tmp/wp.tar.gz")" != "$sha" ]]; then
         rm -rf "$tmp" || true
         warp_say err "下载失败: $url" "download failed: $url"
         return 1
@@ -6803,16 +7116,25 @@ warp_install_bin() {
     return 0
 }
 
+warp_get_wgcf() {
+    local sha
+    case "$1" in
+        amd64) sha=4fb7a136aa470ece11d17949c7db07b040ec9c604742dc8680bcf1889f85d0c8 ;;
+        arm64) sha=710ab2d8ac145d81a4cf0c11bdb0e05914f77ae2a45f67b87e718d84b4cb7301 ;;
+        *) return 1 ;;
+    esac
+    warp_dl "https://github.com/ViRb3/wgcf/releases/download/v2.3.1/wgcf_2.3.1_linux_$1" "$2" &&
+        [[ "$(sha256_file "$2")" == "$sha" ]]
+}
+
 # 用 wgcf 注册一个 WARP 账号并生成 wp.conf（只在没有账号时做一次）
 warp_create_account() {
     local arch ver tmp
     arch="$(warp_arch)" || return 1
     tmp="$(mktemp -d)" || return 1
-    ver="$(curl -fsSL --max-time 20 https://api.github.com/repos/ViRb3/wgcf/releases/latest 2>/dev/null |
-        sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1 || true)"
-    [[ -n "$ver" ]] || ver="v2.3.1"
+    ver=v2.3.1
     warp_say info "注册 WARP 账号（wgcf $ver）" "registering WARP account (wgcf $ver)"
-    if ! warp_dl "https://github.com/ViRb3/wgcf/releases/download/${ver}/wgcf_${ver#v}_linux_${arch}" "$tmp/wgcf"; then
+    if ! warp_get_wgcf "$arch" "$tmp/wgcf"; then
         rm -rf "$tmp" || true
         warp_say err "下载 wgcf 失败" "wgcf download failed"
         return 1
@@ -6881,50 +7203,18 @@ warp_write_conf() {
 }
 
 warp_service_install() {
-    local unit="/etc/init.d/$WARP_SVC"
-    {
-        printf '#!/sbin/openrc-run\n'
-        printf '# generated by xhy warp\n'
-        printf 'name="%s"\n' "$WARP_SVC"
-        printf 'description="Cloudflare WARP socks5 egress for xray-hy"\n\n'
-        printf 'supervisor="supervise-daemon"\n'
-        printf 'command="%s"\n' "$WARP_BIN"
-        printf 'command_args="-c %s"\n' "$(warp_conf_path)"
-        printf 'pidfile="/run/%s.pid"\n' "$WARP_SVC"
-        printf 'respawn_delay=5\n'
-        printf 'respawn_max=0\n\n'
-        printf 'depend() {\n'
-        printf '    need net\n'
-        printf '    after firewall\n'
-        printf '}\n'
-    } | atomic_write "$unit" 0755 || return 1
-    warp_upd add "$WARP_SVC" default >/dev/null 2>&1 || true
-    return 0
+    proxy_install "$WARP_SVC" "$WARP_BIN" "-c $(warp_conf_path)"
 }
 
 warp_service_remove() {
-    if have_cmd rc-service; then
-        warp_svc "$WARP_SVC" stop >/dev/null 2>&1 || true
-    fi
-    if have_cmd rc-update; then
-        warp_upd del "$WARP_SVC" default >/dev/null 2>&1 || true
-    fi
-    rm -f "/etc/init.d/$WARP_SVC" 2>/dev/null || true
-    rm -f "/run/$WARP_SVC.pid" 2>/dev/null || true
-    pkill -f "$WARP_BIN -c" >/dev/null 2>&1 || true
-    return 0
+    proxy_remove "$WARP_SVC"
 }
 
 warp_service_restart() {
-    if ! have_cmd rc-service; then
-        warp_say err "本机没有 openrc（rc-service），无法托管代理进程" \
-                     "no openrc on this host (rc-service missing)"
-        return 1
-    fi
-    warp_svc "$WARP_SVC" restart >/dev/null 2>&1 || true
+    svc_restart "$WARP_SVC" || return 1
     local i
     for i in 1 2 3 4 5 6 7 8 9 10; do
-        if port_busy "$WARP_PORT"; then return 0; fi
+        if warp_proxy_up; then return 0; fi
         sleep 1
     done
     return 1
@@ -7004,13 +7294,10 @@ warp_cmd_on() {
     if [[ -z "$key" ]]; then
         if [[ -f "$(warp_account_path)" ]]; then
             # 有账号但没 conf：用已有账号重新 generate，不必重新注册
-            local arch ver tmp
+            local arch tmp
             arch="$(warp_arch)" || return 1
             tmp="$(mktemp -d)" || return 1
-            ver="$(curl -fsSL --max-time 20 https://api.github.com/repos/ViRb3/wgcf/releases/latest 2>/dev/null |
-                sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1 || true)"
-            [[ -n "$ver" ]] || ver="v2.3.1"
-            if warp_dl "https://github.com/ViRb3/wgcf/releases/download/${ver}/wgcf_${ver#v}_linux_${arch}" "$tmp/wgcf"; then
+            if warp_get_wgcf "$arch" "$tmp/wgcf"; then
                 chmod 0755 "$tmp/wgcf" 2>/dev/null || true
                 cp -f "$(warp_account_path)" "$tmp/wgcf-account.toml" 2>/dev/null || true
                 ( cd "$tmp" && ./wgcf generate >/dev/null 2>&1 ) || true
@@ -7032,13 +7319,10 @@ warp_cmd_on() {
 
     warp_write_conf "$key" || { warp_say err "写 $(warp_conf_path) 失败" "failed writing $(warp_conf_path)"; return 1; }
 
-    WARP_ENABLE=on
-    warp_env_save || { warp_say err "写 warp.env 失败" "failed writing warp.env"; return 1; }
-
     warp_service_install || { warp_say err "写 service 文件失败" "failed writing service unit"; return 1; }
     if ! warp_service_restart; then
-        warp_say err "代理没起来，看：rc-service $WARP_SVC status" \
-                     "proxy did not start, check: rc-service $WARP_SVC status"
+        warp_say err "代理没起来，看：xhy warp status" \
+                     "proxy did not start, check: xhy warp status"
         return 1
     fi
 
@@ -7049,6 +7333,9 @@ warp_cmd_on() {
                      "socks5 port is listening but egress fails (WARP handshake?)"
         return 1
     fi
+
+    WARP_ENABLE=on
+    warp_env_save || { warp_say err "写 warp.env 失败" "failed writing warp.env"; return 1; }
 
     warp_say info "应用 xray 配置（relay 会短暂中断）" "applying xray config (relay blips briefly)"
     warp_reapply_render || { warp_say err "配置应用失败，已保留 warp.env 便于重试" "config apply failed; warp.env kept for retry"; return 1; }
@@ -7186,6 +7473,9 @@ targets_tsv() {
 us|US|t-mobile|www.t-mobile.com:443|business.t-mobile.com
 uk|GB|arm|www.arm.com:443|learn.arm.com
 uk|GB|bbc|www.bbc.co.uk:443|www.bbc.co.uk
+jp|JP|yamagata|ftp.yz.yamagata-u.ac.jp:443|ftp.yz.yamagata-u.ac.jp
+jp|JP|xtom|mirrors.xtom.jp:443|mirrors.xtom.jp
+jp|JP|cat|mirrors.cat.net:443|mirrors.cat.net
 jp|JP|tsukuba|www.tsukuba.ac.jp:443|www.tsukuba.ac.jp
 jp|JP|rakuten|www.rakuten.co.jp:443|www.rakuten.co.jp
 hk|HK|cityu|www.cityu.edu.hk:443|www.cityu.edu.hk
@@ -7337,7 +7627,9 @@ xray-hy $XHY_VERSION - modular Xray deployment manager (Debian/Ubuntu, Alpine, R
 Usage: xhy <command> [options]
 
   Install & check
-    install                     Full init (script, deps, Xray, service, BBR, firewall)
+    install [--base]            Fresh host gets REALITY, native Hy2 and optional egress
+    profile                     Add missing defaults and prompt for upstreams
+    link native PORT            Show a native Hy2 link (del native PORT removes it)
     preflight                   Pre-install checks (ports/disk/kernel/network/deps)
     check                       Environment report
     version                     Show script version
@@ -7423,7 +7715,7 @@ Usage: xhy <command> [options]
     update script --yes [--allow-major]   Non-interactive (major bump needs flag)
 
   Backup, export & disk
-    backup [--out FILE]         Back up /etc/xray-hy (per-file SHA256 list)
+    backup [--out FILE]         Back up Xray config (excludes native Hy2 and WARP keys)
     restore <file>              Verify then restore (auto rollback on failure)
     clean [backups|snapshots|tarballs|tmp|all|purge]  Drop old core backups / snapshots; purge = wipe ALL (before imaging)
                                 A full root fs makes sshd unreachable while the
@@ -7470,7 +7762,9 @@ xray-hy $XHY_VERSION - 模块化 Xray 部署管理 (Debian/Ubuntu, Alpine, RHEL 
 用法: xhy <命令> [选项]
 
   安装与检查
-    install                     完整初始化（脚本本体、依赖、Xray、服务、BBR、防火墙）
+    install [--base]            新机默认加 REALITY、独立 Hy2 和可选出口，--base 仅装基础组件
+    profile                     补装缺少的默认服务，按提示填写或跳过上游
+    link native 端口            查看独立 Hy2 链接，del native 端口 可删除
     preflight                   安装前预检（端口/磁盘/内核/网络/依赖）
     check                       环境自检报告
     version                     显示脚本版本
@@ -7549,7 +7843,7 @@ xray-hy $XHY_VERSION - 模块化 Xray 部署管理 (Debian/Ubuntu, Alpine, RHEL 
     update script --yes [--allow-major]   非交互更新（跨主版本需 --allow-major）
 
   备份、导出与磁盘
-    backup [--out FILE]              备份 /etc/xray-hy（内含逐文件 SHA256 清单）
+    backup [--out FILE]              备份 Xray 配置（不含独立 Hy2 和 WARP 私钥）
     restore <备份文件>               校验清单后还原（先备份现状，失败自动回滚）
     clean [backups|snapshots|tarballs|tmp|all|purge]  清理旧核心二进制 / 旧快照 / 旧打包备份；purge 全清含凭证快照（做镜像前必用）
                                      根分区满时 sshd 会连不上、而代理仍在工作；
@@ -7598,6 +7892,12 @@ default_port() {
 
 cmd_install() {
     need_root
+    local fresh=0
+    [[ $# == 0 || ( $# == 1 && "$1" == --base ) ]] || { err "xhy install [--base]"; return 1; }
+    if [[ $# == 0 && -z "$(state_get INSTALLED '')" && ! -s "$XHY_ETC/config.json" &&
+          ! -e "$XHY_NODES/relay.env" && ! -e "$XHY_NODES/warp.env" && "$(node_count)" -eq 0 ]]; then
+        fresh=1
+    fi
     detect_platform
     xhy_lang_banner
     printf '\n'
@@ -7615,7 +7915,7 @@ cmd_install() {
         create_symlink
     fi
     stage 3 7 "创建数据目录"
-    init_dirs
+    init_dirs || return 1
     if [[ -z "$(state_get DUAL_STACK '')" && -n "$(public_ip6 || true)" ]]; then
         state_set DUAL_STACK on
         ok "检测到 IPv6 出口，新节点默认双栈监听 (::)（xhy config set DUAL_STACK off 可改回）"
@@ -7632,9 +7932,9 @@ cmd_install() {
         xray_set_channel pinned
     fi
     ver="$(xray_resolve_version)"
-    xray_install "$ver"
+    xray_install "$ver" || return 1
     stage 5 7 "安装服务与开机自启"
-    install_xray_service
+    install_xray_service || return 1
 
     stage 6 7 "内核网络优化与防火墙"
     if confirm "启用 BBR 与内核网络优化？" "y"; then
@@ -7647,15 +7947,20 @@ cmd_install() {
     if confirm "配置防火墙（safe 模式：SSH 防爆破 + 放行节点端口，不改动现有规则）？" "y"; then
         state_set FIREWALL_MODE safe
         state_set SSH_GUARD on
-        firewall_apply safe
+        firewall_apply safe || return 1
     fi
 
     stage 7 7 "渲染配置并启动服务"
-    rebuild_config
+    rebuild_config || return 1
     xray_config_test || die "初始配置校验失败"
     svc_start "$SVC_XRAY" || die "Xray 启动失败，查看 $XHY_LOGDIR/xray.err"
-    state_set INSTALLED "$(date -Is)"
-    ok "安装完成。现在可用 xhy add reality 添加第一个节点，或直接输入 xhy 打开菜单。"
+    state_set INSTALLED "$(date -Is)" || return 1
+    if (( fresh )); then
+        cmd_profile
+    else
+        warp_say ok '基础安装完成。用 xhy profile 补装默认服务，xhy 打开菜单。' \
+            'Base install complete. Run xhy profile to add defaults or xhy for the menu.'
+    fi
 }
 
 cmd_add_interactive() {
@@ -7866,13 +8171,15 @@ cmd_link() {
     local mode="${pos[0]}" port=""
     (( ${#pos[@]} > 1 )) && port="${pos[1]}"
     f="$(node_file "$mode" "$port")"
+    if [[ "$mode" == native ]] && valid_port "$port"; then f="$XHY_ETC/native/native_$port.env"; fi
     [[ -f "$f" ]] || die "节点不存在: ${mode}_${port}"
     link_from_env "$f"
 }
 
 cmd_uninstall() {
     need_root
-    warn "这将停止 Xray / cloudflared 服务并移除 xray-hy 的开机项与防火墙链。"
+    warp_say warn '将停止本脚本管理的 Xray、Tunnel、Hy2 和 WARP，移除开机项和防火墙链。' \
+        'Stop managed Xray, Tunnel, Hy2 and WARP services and remove startup and firewall rules.'
     confirm "确定卸载？" "n" || { info "已取消"; return 0; }
     svc_stop "$SVC_CF"; svc_stop "$SVC_XRAY"
     svc_disable "$SVC_CF"; svc_disable "$SVC_XRAY"
@@ -7882,8 +8189,11 @@ cmd_uninstall() {
           /etc/init.d/xray-hy /etc/init.d/xray-hy-firewall \
           /usr/local/lib/xray-hy/tunnel-run /usr/local/bin/xhy \
           "$XHY_SELF" /etc/sysctl.d/90-xray-hy.conf /etc/modules-load.d/xray-hy.conf
-    # 扫描器是下载来的独立工具，不在 git 工作树里，卸载时单独清。
-    rm -rf "$XHY_TOOLS_DIR"
+    local p
+    for p in 8443 8444; do
+        if [[ -f "$XHY_ETC/native/native_$p.env" ]]; then proxy_remove "xhy-hy2-$p" || return 1; fi
+    done
+    if [[ -f "$XHY_NODES/warp.env" ]]; then warp_service_remove || return 1; fi
     # 仓库内运行时 XHY_APP_DIR 就是工作树：只删入口，不碰 conf/ 和目录本身。
     if [[ "${XHY_DEV:-0}" != "1" ]]; then
         rm -rf "$XHY_APP_DIR/conf"
@@ -7891,7 +8201,11 @@ cmd_uninstall() {
     fi
     [[ "$XHY_INIT" == "systemd" ]] && systemctl daemon-reload
     if confirm "同时删除 Xray 二进制与所有节点配置/凭证？" "n"; then
-        rm -f "$XRAY_BIN" "$CF_BIN"
+        if [[ -f "$XHY_NODES/warp.env" ]]; then
+            rm -f "$WARP_BIN"
+            rm -rf "$WARP_DIR"
+        fi
+        rm -f "$XRAY_BIN" "$CF_BIN" "$HY_BIN"
         rm -rf "$XRAY_ASSET" "$XHY_ETC"
         ok "配置与凭证已删除"
     else
@@ -7994,6 +8308,7 @@ main() {
     fi
     need_root
     detect_platform
+    if [[ "$cmd" == preflight ]]; then preflight_check; return; fi
     acquire_lock
     trap release_lock EXIT
 
@@ -8014,8 +8329,8 @@ main() {
                 fi
             fi ;;
         lang)       cmd_lang "$@" ;;
-        install)    cmd_install ;;
-        preflight)  preflight_check ;;
+        install)    cmd_install "$@" ;;
+        profile)    cmd_profile ;;
         check)      self_check ;;
         menu|--menu) cmd_menu ;;
         add)        cmd_add "$@" ;;
@@ -8024,7 +8339,9 @@ main() {
         export)     cmd_export "$@" ;;
         backup)     backup_create "$@" ;;
         restore)    backup_restore "${1:?用法: xhy restore <备份文件>}" ;;
-        del)        if [[ -z "${1:-}" ]]; then
+        del)        if [[ "${1:-}" == native ]]; then
+                        native_del "${2:-}"
+                    elif [[ -z "${1:-}" ]]; then
                         # 不带参数：列出节点编号让人选，避免盲猜 mode/port
                         if node_pick; then
                             if confirm "确认删除节点 ${MODE}_${PORT}？恢复需 xhy rollback" "n"; then
