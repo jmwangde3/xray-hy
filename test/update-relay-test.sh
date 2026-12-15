@@ -47,9 +47,15 @@ chk "node_env_files 不含 junk.env"           '! ( node_env_files | grep -q "ju
 chk "node_env_files 排除无 MODE 的伪节点"   '! ( node_env_files | grep -q "empty_7777.env" )'
 chk "node_count 不再把 relay.env 算进去"     '[[ "$(node_count)" -eq 2 ]]'
 chk "link_node_files 复用同一过滤器"         '[[ "$(link_node_files | wc -l)" -eq 2 ]]'
-chk "源码里 link_node_files 是包装"          'grep -Fq "link_node_files() { node_env_files; }" lib/links.sh'
-chk "export.sh 走过滤器"                     'grep -Fq "for f in \$(node_env_files); do" lib/export.sh'
-chk "hardening.sh 两处走过滤器"              '[[ "$(grep -Fc "for f in \$(node_env_files); do" lib/hardening.sh)" -eq 2 ]]'
+# Check the public registry rather than matching the implementation text.
+mkdir -p "$XHY_ETC/native"
+native="$XHY_ETC/native/native_8444.env"
+printf 'MODE=native\nPORT=8444\nPROTO=udp\nPUBLIC=1\nNODE_HOST=test.example\nSNI=test.example\nAUTH=test\nPIN_HEX=abcd\n' >"$native"
+chk "独立服务只加入客户端列表" '[[ "$(link_node_files | wc -l)" -eq 3 && "$(node_env_files | wc -l)" -eq 2 ]] && link_node_files | grep -Fxq "$native"'
+clash="$(cmd_export clash)"
+chk "导出两个 Xray 和一个独立节点" '[[ "$(grep -c "^- name:" <<<"$clash")" -eq 3 && "$clash" == *xray-hy-native-8444* ]]'
+chk "防火墙按协议过滤节点，忽略中继状态" '[[ "$(firewall_node_ports | xargs)" == "443 8443" && "$(firewall_udp_ports)" == 8444 ]]'
+rm -f "$native"
 chk "update.sh 统计走过滤器"                 'grep -Fq "for _f in \$(node_env_files); do" lib/update.sh'
 
 echo ""
