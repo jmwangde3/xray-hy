@@ -38,6 +38,8 @@ warp_service_restart() { return 0; }
 warp_egress_ip()       { printf '104.28.227.185'; }
 warp_proxy_up()        { return 0; }
 warp_svc_installed()   { return 0; }
+svc_stop()             { printf '%s\n' "$1" >>"$TEST_TMP/stop"; }
+svc_disable()          { printf '%s\n' "$1" >>"$TEST_TMP/disable"; }
 port_busy()            { return 1; }
 disk_free_mb()         { printf '200'; }
 
@@ -97,6 +99,7 @@ chk "双引号被转义而非放行裸写"        '[ "$(warp_domains_json "a\".c
 chk "反斜杠被转义"                    '[ "$(warp_domains_json "a\\\\.com")" = "\"domain:a\\\\\\\\.com\"" ]'
 chk "空列表输出为空"                  '[ -z "$(warp_domains_json ",")" ]'
 
+chk "没有账号时复用模式禁止注册" '! warp_cmd_on --reuse-account && [[ ! -e "$WARP_DIR/wgcf-profile.conf" ]]'
 echo "===== warp on（基础注入） ====="
 warp_cmd_on >/dev/null 2>&1
 chk "写入 warp.env"                   '[ -f "$XHY_NODES/warp.env" ]'
@@ -165,6 +168,17 @@ chk "warp.env 保留并标记 off"         'grep -q "^WARP_ENABLE=off$" "$XHY_NO
 chk "warp_active 为假"                '! warp_active'
 chk "wp.conf 未被删"                  '[ -f "$XHY_WARP_DIR/wp.conf" ]'
 
+chk "停止服务并禁用自启" 'grep -qx warp-proxy "$TEST_TMP/stop" && grep -qx warp-proxy "$TEST_TMP/disable"'
+chk "再次关闭可清理旧版遗留代理" 'warp_cmd_off && [[ "$(wc -l <"$TEST_TMP/stop")" -eq 2 ]]'
+# Model a previously deactivated relay with a retained relay.env.
+mv "$XHY_NODES/relay.env" "$TEST_TMP/saved-relay"
+rebuild_config >/dev/null 2>&1
+mv "$TEST_TMP/saved-relay" "$XHY_NODES/relay.env"
+chk "复用账号恢复 WARP 不复活未生效的中继" 'warp_cmd_on --reuse-account && warp_shape_ok && ! grep -q "us-relay" "$XHY_ETC/config.json"'
+chk "停用 WARP 保留未生效的中继状态" 'warp_cmd_off && [[ -s "$XHY_NODES/relay.env" ]] && ! grep -q "us-relay" "$XHY_ETC/config.json"'
+
+chk "显式恢复中继仍然有效" 'relay_reapply && grep -q "\"tag\":\"us-relay\"" "$XHY_ETC/config.json"'
+
 echo "===== 非法参数 ====="
 chk "坏端口被拒"                      '! warp_cmd_on --port 99999 >/dev/null 2>&1'
 chk "坏 tag 被拒"                     '! warp_cmd_on --tag "a.b" >/dev/null 2>&1'
@@ -177,7 +191,7 @@ warp_cmd_del >/dev/null 2>&1
 chk "无 warp.env"                     '! [ -f "$XHY_NODES/warp.env" ]'
 chk "无 WARP 目录"                    '! [ -d "$XHY_WARP_DIR" ]'
 chk "config 合法"                     'json_ok "$XHY_ETC/config.json"'
-chk "config 无 warp 残留"             '! grep -q "warp" "$XHY_ETC/config.json"'
+chk "config 无 warp 残留"             '! grep -Fq "\"warp\"" "$XHY_ETC/config.json"'
 chk "relay 仍在"                      'grep -q "\"tag\":\"us-relay\"" "$XHY_ETC/config.json"'
 
 relay_del >/dev/null 2>&1

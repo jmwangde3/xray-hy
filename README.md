@@ -1,12 +1,12 @@
 # xray-hy
 
-**v2.1.1 · 中文使用说明**　[更新记录](CHANGELOG.md) · [单文件安装脚本](install.sh)
+**v2.1.2 · 中文使用说明**　[更新记录](CHANGELOG.md) · [单文件安装脚本](install.sh)
 
-新服务器按默认选项安装，会配置 **REALITY 直连、独立 Hysteria 2 和 WARP 分流**。住宅 SOCKS5 和 TikTok 中继各问一次，地址留空就跳过，日后可用 `xhy profile` 补装。公开脚本不含私人账号、固定服务器地址、RTM30 计量或外部鉴权接口。
+新服务器按默认选项安装，会配置 **REALITY 直连和独立 Hysteria 2**。**WARP 默认关闭**，回车不会下载代理或注册账号。住宅 SOCKS5 和 TikTok 中继各问一次，地址留空就跳过，日后可用 `xhy profile` 补装。公开脚本不含私人账号、固定服务器地址、RTM30 计量或外部鉴权接口。
 
 ## 新服务器怎么装
 
-用 root 登录。完整默认组合适用于 **x86_64 / arm64**，支持 Alpine 的 OpenRC 以及 Debian、Ubuntu 和 RHEL 系的 systemd。先确认云安全组放行 SSH、TCP 443、UDP 8443。需要住宅出口才放行 UDP 8444。WARP 的 TCP 25344 只监听本机。
+用 root 登录。完整默认组合适用于 **x86_64 / arm64**，支持 Alpine 的 OpenRC 以及 Debian、Ubuntu 和 RHEL 系的 systemd。先确认云安全组放行 SSH、TCP 443、UDP 8443。需要住宅出口才放行 UDP 8444。手动启用 WARP 后，TCP 25344 只监听本机。
 
 使用下面任意一种方式下载 `main` 的单文件。保存后再运行，可以保留终端输入。旧版 `releases/latest` 链接可能落后于主分支。
 
@@ -35,7 +35,7 @@ curl -fL https://raw.githubusercontent.com/jmwangde3/xray-hy/main/install.sh -o 
 | 防火墙 | `safe`，SSH 防爆破，放行已登记的节点 | 云安全组另行设置 |
 | 客户端连接地址 | 使用自动检测地址 | NAT、出口与入站 IP 不同、需要域名时自行填写 |
 | 住宅 SOCKS5 | 跳过，不创建 UDP 8444 | 填 `主机:端口`，再按提示填用户名和密码。无认证可留空用户名 |
-| WARP | 回车表示同意 Cloudflare 服务条款，由 wgcf 在本机注册 | 不同意请输入 `n`。无输入流时跳过注册 |
+| WARP | 跳过，保持关闭 | 仅输入 `y` 或 `yes` 才同意 Cloudflare 服务条款并启用。也可安装后手动开启 |
 | TikTok 中继 | 跳过 | 填 `落地 IP:端口` 和落地端 UUID。只在可信链路使用明文中继 |
 
 **安装的结果以最后的分项清单为准。** 未通过选站、端口占用、下载或 WARP 注册失败都会影响相应功能。部分失败时返回非零，已完成的部分保留。修正后用 `xhy profile` 重试，无需重装系统或重新生成正常节点的凭证。
@@ -47,7 +47,7 @@ curl -fL https://raw.githubusercontent.com/jmwangde3/xray-hy/main/install.sh -o 
 | REALITY · TCP 443 | Xray VLESS + Vision，Chrome 指纹，TFO 关闭，按出口地区选站。每台机器生成新 UUID、密钥和 shortId |
 | Hy2 · UDP 8443 | `xhy-hy2-8443`，官方独立 Hysteria 2，服务器直出 |
 | 住宅 Hy2 · UDP 8444 | `xhy-hy2-8444`，端口 53 直出，其余交给住宅 SOCKS5。上游要支持你使用的传输协议 |
-| WARP | 独立 `warp-proxy`，Xray 将 `x.ai`、`grok.com` 及其子域交给 `127.0.0.1:25344` |
+| WARP（可选） | 启用后使用独立 `warp-proxy`，Xray 将 `x.ai`、`grok.com` 及其子域交给 `127.0.0.1:25344` |
 | TikTok 中继 | Xray 按 `geosite:tiktok` 分流。不开美国 IP 全量分流，开启 TFO，故障回落为 `block`。落地端须另行放行新入口的源 IP |
 
 两条独立 Hy2 各用随机密码、P-256 自签证书和 `www.bing.com` SNI。接收窗口为每流 8 MiB、连接 20 MiB，空闲超时 120 秒，保活 10 秒，使用标准 BBR，忽略客户端声明带宽。两条 Hy2 均独立于 Xray，不继承它的 WARP、地理分流或拦截规则。安装完成只证明本机配置和相应启动检查通过，住宅和中继要用实际业务验证。
@@ -64,7 +64,7 @@ xhy link --qr
 xhy export clash --out /root/proxies.yaml
 xhy export singbox --out /root/outbounds.json
 xhy check
-xhy warp test
+xhy warp status
 xhy relay test
 ```
 
@@ -77,8 +77,22 @@ xhy relay test
 - 已安装的机器无参数运行会进入菜单。`xhy install` 重装基础组件，**不会自动套用新机组合**。仅需升级脚本时执行下方更新命令。
 - `xhy profile` 会尝试补齐默认入口并询问缺失的上游。已有的 REALITY 443、独立 Hy2 密码、住宅参数及中继配置保留。外部服务占用 8443/8444 时会报错，不接管它们。外部服务只参与列表与分享，不能用 `xhy del native` 删除。
 - 要更换住宅供应商，可先执行 `xhy del native 8444`。确认后会停止该服务并删除对应证书和凭证。再次运行 `xhy profile` 配置新上游并重新导入新链接。
-- 要停用 WARP 分流用 `xhy warp off`。`xhy warp del` 会删除账号、代理和本地配置。`xhy relay status` 查看中继，`xhy relay del` 移除中继。不要把共享 UUID 发到公开场合。
+- `xhy relay status` 查看中继，`xhy relay del` 移除中继。不要把共享 UUID 发到公开场合。
 - 现有节点信息不会从其他机器自动迁移。脚本不改变系统时区、swap、SSH 登录方式，也不安装流量计量服务。
+
+## 手动管理 WARP
+
+升级脚本不会更改已有 WARP 开关。`xhy profile` 保留已登记的启用或停用状态。需要 WARP 时使用对应命令，首次注册会由 wgcf 接受 Cloudflare 服务条款。切换分流会重启 Xray，现有 REALITY 连接可能短暂中断，独立 Hy2 不受影响。
+
+| 命令 | 作用 |
+|---|---|
+| `xhy warp status` | 查看分流开关和代理运行状态 |
+| `xhy warp on` | 手动开启并设置开机自启，无账号时注册 |
+| `xhy warp on --reuse-account` | 用已有账号恢复分流和开机自启，无法复用时停止，不注册新账号 |
+| `xhy warp test` | 启用后检查代理和出口 |
+| `xhy warp off` | 撤销分流、停止代理并取消自启，保留账号、密钥和配置 |
+
+`xhy warp del` 会删除本机账号文件、代理和配置。需要保留账号时请使用 `off`。
 
 ## REALITY 目标选择
 

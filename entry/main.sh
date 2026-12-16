@@ -237,14 +237,12 @@ Usage: xhy <command> [options]
     Open the cloud security group (inbound TCP <port>, entry IP).
     The relay survives xhy add/edit/del; reapply is only a fallback after a rollback.
 
-  WARP egress (for sites that block whole cloud ASNs)
+  WARP egress (off by default)
     warp on [--port N] [--domains domain:x.ai,domain:grok.com] [--tag warp]
             [--endpoint HOST:PORT] [--reuse-account]
     warp off|status|test|reapply|del
-    Runs wireproxy (WARP over WireGuard) on 127.0.0.1 as a socks5 outbound and
-    routes the listed domains through it. Needed because x.ai / grok.com answer
-    "403 Blocked due to abusive traffic patterns" to AS45102 (Alibaba) while
-    AS13335 (Cloudflare) is allowed. Bare names get the domain: prefix.
+    off removes routing, stops wireproxy and disables startup. Account files are kept.
+    on --reuse-account restores WARP without registering a new account.
 
   Service & uninstall
     service [start|stop|restart|status]
@@ -364,14 +362,12 @@ xray-hy $XHY_VERSION - 模块化 Xray 部署管理 (Debian/Ubuntu, Alpine, RHEL 
     云安全组要单独放行（入方向 TCP <端口>，源只填入口机 IP）。
     改造后 relay 不会被 xhy add/edit/del 覆盖；reapply 只在从快照回滚后兜底用。
 
-  WARP 旁路（对付按整段云 ASN 封站的站点）
+  WARP 分流（默认关闭）
     warp on [--port N] [--domains domain:x.ai,domain:grok.com] [--tag warp]
             [--endpoint HOST:端口] [--reuse-account]
     warp off|status|test|reapply|del
-    本机跑 wireproxy（WARP over WireGuard），在 127.0.0.1 开 socks5，xray 按域名
-    把流量交给它。起因：x.ai / grok.com 对 AS45102（阿里云）一律
-    403 Blocked due to abusive traffic patterns，而 AS13335（Cloudflare）放行。
-    裸域名自动补 domain: 前缀（含所有子域）。
+    off 移除分流、停止代理并取消开机自启，保留账号和配置。
+    on --reuse-account 只使用现有账号，不注册新账号。
 
   服务与卸载
     service [start|stop|restart|status]

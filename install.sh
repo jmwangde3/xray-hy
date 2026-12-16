@@ -144,8 +144,8 @@ fi
 # ===========================================================================
 set -Eeuo pipefail
 
-XHY_VERSION="2.1.1"
-XHY_BUILD="056feb35d015"
+XHY_VERSION="2.1.2"
+XHY_BUILD="e3c932fe0f3e"
 
 # relay 渲染契约版本。改了 lib/relay.sh / nodes.sh 的 config 生成逻辑、
 # 或新增「函数体没变但 config.json 必须重建」的字段时，手工 +1。
@@ -180,7 +180,7 @@ fi
 # ===================== lib/common.sh =====================
 # xray-hy / common helpers. Sourced by the entrypoint, never executed directly.
 
-XHY_VERSION="${XHY_VERSION:-2.1.1}"
+XHY_VERSION="${XHY_VERSION:-2.1.2}"
 # 单文件发布时由 build.sh 写入真实构建号；仓库内运行就是 dev。
 XHY_BUILD="${XHY_BUILD:-dev}"
 
@@ -5113,8 +5113,8 @@ profile_warp() {
         return 3
     fi
     local reply
-    IFS= read -r -p "$(profile_text '启用 WARP 并同意 Cloudflare 服务条款（wgcf --accept-tos）？' 'Enable WARP and accept Cloudflare terms (wgcf --accept-tos)?') [Y/n] " reply || return 2
-    case "${reply,,}" in ""|y|yes) ;; *) return 2 ;; esac
+    IFS= read -r -p "$(profile_text '启用 WARP 并同意 Cloudflare 服务条款（wgcf --accept-tos）？' 'Enable WARP and accept Cloudflare terms (wgcf --accept-tos)?') [y/N] " reply || return 2
+    case "${reply,,}" in y|yes) ;; *) return 2 ;; esac
     mkdir -p "$WARP_DIR" || return 1
     warp_cmd_on || return 1
 }
@@ -7011,15 +7011,13 @@ Usage: xhy warp <command> [options]
   on       Install WARP egress and route the listed domains through it.
            xhy warp on [--port 25344] [--domains domain:x.ai,domain:grok.com]
                        [--tag warp] [--endpoint HOST:PORT] [--reuse-account]
-  off      Remove the xray outbound and routing rule; keep the proxy running.
+  off      Remove WARP routes, stop the proxy and disable startup. Keep the account.
   status   Show state, proxy health and what xray currently routes.
   test     Self-check: binary, service, socks port, egress IP, domain reachability.
   reapply  Re-inject after the config was rebuilt / restored from a snapshot.
   del      Remove everything: xray hooks, service, proxy binary, account files.
 
-Why: some sites block whole cloud ASNs. x.ai / grok.com answer
-     "403 Blocked due to abusive traffic patterns" to AS45102 (Alibaba).
-     WARP exits from AS13335 (Cloudflare) and is allowed.
+WARP is opt-in. Use on --reuse-account to require existing credentials.
 EOF
         return 0
     fi
@@ -7029,15 +7027,13 @@ EOF
   on       安装 WARP 出站，并把指定域名交给它。
            xhy warp on [--port 25344] [--domains domain:x.ai,domain:grok.com]
                        [--tag warp] [--endpoint HOST:PORT] [--reuse-account]
-  off      撤掉 xray 的出站与路由规则（代理进程保留，随时可再 on）。
+  off      移除分流、停止代理并取消开机自启，保留账号和配置。
   status   查状态：开关、代理健康度、xray 当前把哪些域名指过去。
   test     自检：二进制 / 服务 / socks 端口 / 出口 IP / 目标域名可达性。
   reapply  配置被重建或从快照回滚后，重新注入一次。
   del      全部删除：xray 钩子、服务、代理二进制、账号文件。
 
-为什么需要它：有些站按整段云厂商 ASN 封。x.ai / grok.com 对 AS45102（阿里云）
-          一律返回 403 Blocked due to abusive traffic patterns，而 WARP 的
-          出口是 AS13335（Cloudflare），放行。
+WARP 默认关闭。用 on --reuse-account 可以限定只使用已有账号。
 EOF
 }
 
@@ -7311,8 +7307,18 @@ warp_service_restart() {
 # 应用
 # ---------------------------------------------------------------------------
 
+# Changing WARP must not turn a saved but inactive relay into a live route.
+# Keep the override local to this render. An explicit relay reapply still works.
+warp_render_config() (
+    if relay_entry_active && [[ -s "$XHY_ETC/config.json" ]] &&
+       ! grep -Fq "\"$(relay_out_tag)\"" "$XHY_ETC/config.json"; then
+        relay_entry_active() { return 1; }
+    fi
+    XHY_SKIP_SNAPSHOT=1 rebuild_config
+)
+
 warp_apply() {
-    XHY_SKIP_SNAPSHOT=1 rebuild_config || return 1
+    warp_render_config || return 1
     config_reload --validated || return 1
     return 0
 }
@@ -7399,6 +7405,10 @@ warp_cmd_on() {
         fi
     fi
     if [[ -z "$key" ]]; then
+        if [[ "$WARP_REUSE" == 1 || -f "$(warp_account_path)" ]]; then
+            warp_say err "无法复用原账号，已取消注册" "Existing WARP credentials unavailable. Registration skipped."
+            return 1
+        fi
         warp_create_account || return 1
         key="$WARP_PRIVATE_KEY"
     fi
@@ -7432,16 +7442,38 @@ warp_cmd_on() {
     return 0
 }
 
-warp_cmd_off() {
-    need_root
-    warp_env_load || { warp_say info "本来就是关闭状态" "already off"; return 0; }
+warp_disable_routes() {
     WARP_ENABLE=off
     warp_env_save || return 1
-    warp_say info "重建 xray 配置（relay 会短暂中断）" "rebuilding xray config (relay blips briefly)"
-    warp_apply || return 1
-    warp_say ok "已摘掉 WARP 路由；代理进程仍在跑（xhy warp del 可彻底删）" \
-                "WARP routing removed; proxy still running (xhy warp del to remove)"
-    return 0
+    warp_say info "移除 WARP 分流并重启 Xray" "Removing WARP routes and restarting Xray"
+    warp_apply
+}
+
+warp_cmd_off() {
+    need_root
+    local f="$XHY_NODES/warp.env"
+    if [[ ! -f "$f" ]]; then
+        warp_say info "没有已登记的 WARP" "No registered WARP service"
+        return 0
+    fi
+    if warp_env_load; then
+        config_transaction warp_disable_routes || return 1
+    elif [[ "$WARP_ENABLE" != off ]]; then
+        warp_say err "WARP 配置无效，未停服务" "Invalid WARP state. Service left running."
+        return 1
+    fi
+    # Older versions left the proxy running even with WARP_ENABLE=off.
+    if warp_svc_installed; then
+        svc_disable "$WARP_SVC"
+        svc_stop "$WARP_SVC"
+        if svc_active "$WARP_SVC" || [[ -L "/etc/runlevels/default/$WARP_SVC" || -L "/etc/runlevels/boot/$WARP_SVC" ]] ||
+           { [[ "$XHY_INIT" == systemd ]] && systemctl is-enabled --quiet "$WARP_SVC"; }; then
+            warp_say err "已移除分流，但代理仍在运行或自启" "Routes removed but service still active or enabled"
+            return 1
+        fi
+    fi
+    warp_say ok "WARP 已停用，账号和配置已保留。可用 xhy warp on --reuse-account 恢复" \
+                "WARP disabled. Account and configuration kept. Restore with xhy warp on --reuse-account"
 }
 
 warp_cmd_status() {
@@ -7457,6 +7489,7 @@ warp_cmd_status() {
         printf 'conf:      %s\n' "$([[ -f "$conf" ]] && echo present || echo absent)"
         printf 'binary:    %s\n' "$([[ -x "$WARP_BIN" ]] && echo present || echo absent)"
         printf 'service:   %s\n' "$(warp_svc_installed && echo installed || echo absent)"
+        printf 'proxy:     %s\n' "$(svc_active "$WARP_SVC" && echo up || echo down)"
         return 0
     fi
     printf 'binary:    %s\n' "$([[ -x "$WARP_BIN" ]] && echo present || echo absent)"
@@ -7823,14 +7856,12 @@ Usage: xhy <command> [options]
     Open the cloud security group (inbound TCP <port>, entry IP).
     The relay survives xhy add/edit/del; reapply is only a fallback after a rollback.
 
-  WARP egress (for sites that block whole cloud ASNs)
+  WARP egress (off by default)
     warp on [--port N] [--domains domain:x.ai,domain:grok.com] [--tag warp]
             [--endpoint HOST:PORT] [--reuse-account]
     warp off|status|test|reapply|del
-    Runs wireproxy (WARP over WireGuard) on 127.0.0.1 as a socks5 outbound and
-    routes the listed domains through it. Needed because x.ai / grok.com answer
-    "403 Blocked due to abusive traffic patterns" to AS45102 (Alibaba) while
-    AS13335 (Cloudflare) is allowed. Bare names get the domain: prefix.
+    off removes routing, stops wireproxy and disables startup. Account files are kept.
+    on --reuse-account restores WARP without registering a new account.
 
   Service & uninstall
     service [start|stop|restart|status]
@@ -7950,14 +7981,12 @@ xray-hy $XHY_VERSION - 模块化 Xray 部署管理 (Debian/Ubuntu, Alpine, RHEL 
     云安全组要单独放行（入方向 TCP <端口>，源只填入口机 IP）。
     改造后 relay 不会被 xhy add/edit/del 覆盖；reapply 只在从快照回滚后兜底用。
 
-  WARP 旁路（对付按整段云 ASN 封站的站点）
+  WARP 分流（默认关闭）
     warp on [--port N] [--domains domain:x.ai,domain:grok.com] [--tag warp]
             [--endpoint HOST:端口] [--reuse-account]
     warp off|status|test|reapply|del
-    本机跑 wireproxy（WARP over WireGuard），在 127.0.0.1 开 socks5，xray 按域名
-    把流量交给它。起因：x.ai / grok.com 对 AS45102（阿里云）一律
-    403 Blocked due to abusive traffic patterns，而 AS13335（Cloudflare）放行。
-    裸域名自动补 domain: 前缀（含所有子域）。
+    off 移除分流、停止代理并取消开机自启，保留账号和配置。
+    on --reuse-account 只使用现有账号，不注册新账号。
 
   服务与卸载
     service [start|stop|restart|status]

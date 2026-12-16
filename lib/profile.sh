@@ -177,8 +177,8 @@ profile_warp() {
         return 3
     fi
     local reply
-    IFS= read -r -p "$(profile_text '启用 WARP 并同意 Cloudflare 服务条款（wgcf --accept-tos）？' 'Enable WARP and accept Cloudflare terms (wgcf --accept-tos)?') [Y/n] " reply || return 2
-    case "${reply,,}" in ""|y|yes) ;; *) return 2 ;; esac
+    IFS= read -r -p "$(profile_text '启用 WARP 并同意 Cloudflare 服务条款（wgcf --accept-tos）？' 'Enable WARP and accept Cloudflare terms (wgcf --accept-tos)?') [y/N] " reply || return 2
+    case "${reply,,}" in y|yes) ;; *) return 2 ;; esac
     mkdir -p "$WARP_DIR" || return 1
     warp_cmd_on || return 1
 }

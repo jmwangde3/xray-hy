@@ -29,11 +29,11 @@ port_busy() { [[ ( "$1" == 443 && -f "$XHY_NODES/reality_443.env" ) || -e "$TEST
 warp_cmd_on() { : >"$TEST_TMP/warp-on"; }
 sleep() { :; }
 log="$TEST_TMP/results"
-# Preserve all defaults, including a real empty line to opt in to WARP.
+# A real empty line and EOF must both leave WARP disabled.
 printf '\n\n\n\n\n\n\n' | cmd_install >"$log" || chk 'first install' false
 chk 'reality + native, no extra Xray inbound' 'node_exists reality 443 && [[ "$(node_count)" == 2 && "$(node_env_files | wc -l)" -eq 1 ]]'
-chk 'default selection' '[[ "$(state_get BBR_ENABLED)" == on && "$(state_get FIREWALL_MODE)" == safe && -f "$TEST_TMP/warp-on" ]]'
-chk 'skips are explicit' '[[ "$(grep -c skipped "$log")" == 2 ]] && ! grep -q "://" "$log"'
+chk 'default selection' '[[ "$(state_get BBR_ENABLED)" == on && "$(state_get FIREWALL_MODE)" == safe && ! -e "$TEST_TMP/warp-on" && ! -e "$XHY_WARP_DIR" ]]'
+chk 'skips are explicit' '[[ "$(grep -c skipped "$log")" == 3 ]] && ! grep -q "://" "$log"'
 dir="$XHY_ETC/native"
 envf="$dir/native_8443.env"
 chk 'main QUIC and password only' 'grep -q "maxIdleTimeout: 120s" "$dir/8443.yaml" && grep -q "type: password" "$dir/8443.yaml" && ! grep -Eq "trafficStats|outbounds|rtm30" "$dir/8443.yaml"'
@@ -51,4 +51,5 @@ chk 'preserves credentials' 'cmp "$envf" "$TEST_TMP/orig" && [[ "$(node_count)" 
 chk 'repeat install stays base' '(cmd_profile() { return 17; }; cmd_install)'
 chk 'external port untouched' '(port_busy() { return 0; }; ! native_start 8450 host && [[ ! -f "$dir/native_8450.env" ]])'
 chk 'no implicit WARP consent on EOF' 'profile_warp </dev/null; [[ $? == 2 ]]'
+chk 'explicit opt-in still works' 'profile_warp <<<"y" && [[ -e "$TEST_TMP/warp-on" ]]'
 summary
