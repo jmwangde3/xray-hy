@@ -8,7 +8,7 @@ _export_name() { printf 'xray-hy-%s-%s' "$MODE" "$PORT"; }
 # 每个节点一段 YAML（列表项）。返回 1 表示该协议 mihomo 不支持（xHTTP）。
 _clash_node() {
     local envf="$1"
-    node_load "$envf"
+    share_load "$envf" || return 1
     case "$MODE" in
         reality)
             printf -- '- name: "%s"\n' "$(_export_name)"
@@ -51,7 +51,7 @@ _clash_node() {
 # 每个节点一个 JSON 对象。xHTTP / sing-box 无对应传输的同样返回 1。
 _singbox_node() {
     local envf="$1"
-    node_load "$envf"
+    share_load "$envf" || return 1
     case "$MODE" in
         reality)
             printf '{\n'
@@ -129,7 +129,7 @@ cmd_export() {
     else
         printf '[\n' >>"$tmp"
     fi
-    for f in $(client_node_files); do
+    for f in $(link_node_files); do
         [[ -f "$f" ]] || continue
         if [[ "$fmt" == "clash" ]]; then
             if item="$(_clash_node "$f")"; then

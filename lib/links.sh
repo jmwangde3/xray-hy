@@ -11,15 +11,96 @@ _link_host() {
     if [[ "$h" == *:* && "$h" != \[* ]]; then printf '[%s]' "$h"; else printf '%s' "$h"; fi
 }
 
-# 节点 env 一定有 MODE= 行；同目录的 relay.env 是中继状态文件（无 MODE），
-# 不是节点。旧版 link_all 把 *.env 全遍历，遇到 relay.env 会让 link_uri 报
-# 「未知模式」并把 xhy link --qr 整个退出码带成 1（落地机必现）。
-# v1.14.2 起统一走 nodes.sh 的 node_env_files()，避免两套过滤逻辑漂移。
-link_node_files() { client_node_files; }
+# Standalone OpenRC/systemd services are read-only sources for sharing.
+# Keep them out of client_node_files (managed firewall/ownership) and Xray snapshots.
+HY_EXTERNAL_DIR="${XHY_ETC%/*}/hysteria"
+
+external_hy_file() {
+    local file service
+    case "$1" in
+        8443) file="$HY_EXTERNAL_DIR/config.yaml"; service=hysteria ;;
+        8444) file="$HY_EXTERNAL_DIR/residential.yaml"; service=hysteria-residential ;;
+        *) return 1 ;;
+    esac
+    [[ -f "$file" && ! -L "$file" && ! -e "$XHY_ETC/native/native_$1.env" ]] || return 1
+    ! node_exists hy2 "$1" && svc_active "$service" && port_busy "$1" udp || return 1
+    grep -qx "listen: :$1" "$file" || return 1
+    printf '%s\n' "$file"
+}
+
+link_node_files() {
+    client_node_files
+    external_hy_file 8443 || :
+    external_hy_file 8444 || :
+}
+
+# Only the simple, single-line YAML layout of these services is supported.
+# Never read a password from outbounds.socks5 or trafficStats.
+hy_field() {
+    awk -v section="$2:" -v key="$3:" -v depth="${4:-2}" '
+        /^[^[:space:]#]/ { active=($1==section && NF==1) }
+        active && $1==key && match($0,/[^ ]/)==depth+1 {
+            if (NF!=2 || ++hits!=1) exit 1
+            value=$2
+        }
+        END { if (hits!=1) exit 1; print value }' "$1"
+}
+
+external_hy_password() {
+    local file="$1" kind url dir password digest expected
+    kind="$(hy_field "$file" auth type)" || return 1
+    case "$kind" in
+        password) hy_field "$file" auth password ;;
+        http)
+            # Only the original user is shareable. Match both the active local
+            # endpoint and the user digest. Never export internal route tokens.
+            url="$(hy_field "$file" auth url 4)" || return 1
+            [[ "$url" =~ ^http://127\.0\.0\.1:[0-9]+/[a-zA-Z0-9_-]+$ ]] || return 1
+            for dir in "$HY_EXTERNAL_DIR"/rtm30-*; do
+                [[ -d "$dir" && ! -L "$dir" && -s "$dir/auth-path" && -s "$dir/auth.digests" &&
+                    -s "$dir/legacy.yaml" && "${url##*/}" == "$(<"$dir/auth-path")" ]] || continue
+                password="$(hy_field "$dir/legacy.yaml" auth password)" || return 1
+                expected="$(awk 'NR==1 {print $1}' "$dir/auth.digests")"
+                digest="$(builtin printf '%s' "$password" | sha256sum | cut -d' ' -f1)" || return 1
+                [[ -n "$digest" && "$digest" == "$expected" ]] || return 1
+                builtin printf '%s' "$password"
+                return 0
+            done
+            return 1 ;;
+        *) return 1 ;;
+    esac
+}
+
+external_hy_load() {
+    local file="$1" reality="$XHY_NODES/reality_443.env"
+    node_load /dev/null
+    MODE=native; PROTO=udp; SECURITY=tls; PUBLIC=1; CREATED=external
+    if [[ "$file" == "$HY_EXTERNAL_DIR/config.yaml" ]]; then PORT=8443; else PORT=8444; fi
+    [[ -r "$reality" ]] || return 1
+    NODE_HOST="$(sed -n 's/^NODE_HOST=//p' "$reality" | tr -d '"')"
+    relay_valid_host "$NODE_HOST" || return 1
+    CERT_FILE="$(hy_field "$file" tls cert)" || return 1
+    [[ "$CERT_FILE" == "$HY_EXTERNAL_DIR/server.crt" && -s "$CERT_FILE" ]] || return 1
+    SNI="$(openssl x509 -in "$CERT_FILE" -noout -subject -nameopt RFC2253 | sed -n 's/^subject= *CN=//p')"
+    [[ "$SNI" =~ ^[A-Za-z0-9.-]+$ ]] || return 1
+    PIN_HEX="$(openssl x509 -in "$CERT_FILE" -noout -fingerprint -sha256 | sed 's/.*=//;s/://g' | tr A-F a-f)"
+    [[ "$PIN_HEX" =~ ^[a-f0-9]{64}$ ]] || return 1
+    AUTH="$(external_hy_password "$file")" || return 1
+    [[ "$AUTH" =~ ^[A-Za-z0-9._~-]+$ ]]
+}
+
+share_load() {
+    case "$1" in
+        "$HY_EXTERNAL_DIR/config.yaml"|"$HY_EXTERNAL_DIR/residential.yaml")
+            set +x
+            external_hy_load "$1" || { warn "Hy2 ${1##*/} unavailable (host, certificate or auth)"; return 1; } ;;
+        *) node_load "$1" ;;
+    esac
+}
 
 link_uri() {
     local envf="$1" host_ov="${2:-}" host="" q="" name=""
-    node_load "$envf"
+    share_load "$envf" || return 1
     # host_ov：生成 IPv6 变体链接时覆盖连接地址（不影响 vless ws 的 Host 头，
     # 那个必须保持真实域名/源地址，否则回源或伪装会错）。
     [[ -n "$host_ov" ]] && NODE_HOST="$host_ov"
@@ -59,8 +140,8 @@ link_uri() {
 
 link_from_env() {
     local envf="$1" uri uri6=""
-    node_load "$envf"
-    uri="$(link_uri "$envf")"
+    share_load "$envf" || return 1
+    uri="$(link_uri "$envf")" || return 1
     # IPv6 变体：仅当节点地址是 IPv4 字面量、服务器有 v6 出口、且节点确实
     # 双栈监听（DUAL_STACK=on -> bind ::）时才有意义；域名本身有 AAAA 的话
     # 同一条链接就覆盖双栈，不需要变体。
@@ -103,12 +184,13 @@ link_from_env() {
 }
 
 link_all() {
-    local f n=0
+    local f n=0 rc=0
     while IFS= read -r f; do
         n=$((n + 1))
-        link_from_env "$f"
+        link_from_env "$f" || rc=1
     done < <(link_node_files)
     (( n > 0 )) || warn "暂无节点，先用 xhy add 添加一个。"
+    return "$rc"
 }
 
 # 生成二维码：终端里直接给手机扫，或 --png 存成 0600 图片文件再传到手机。
@@ -117,7 +199,7 @@ link_qr() {
     local envf="$1" out="${2:-}" uri t fname base
     ensure_optional qrencode
     have_cmd qrencode || die "未安装 qrencode，无法生成二维码（Alpine: apk add --no-cache -X <community-mirror> libqrencode-tools）"
-    uri="$(link_uri "$envf")"
+    uri="$(link_uri "$envf")" || return 1
     if [[ -n "$out" ]]; then
         fname="$out"
         # 多节点 + --png：按 MODE_PORT 加后缀，避免互相覆盖。

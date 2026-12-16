@@ -144,8 +144,8 @@ fi
 # ===========================================================================
 set -Eeuo pipefail
 
-XHY_VERSION="2.1.0"
-XHY_BUILD="0c1a803d69e1"
+XHY_VERSION="2.1.1"
+XHY_BUILD="056feb35d015"
 
 # relay 渲染契约版本。改了 lib/relay.sh / nodes.sh 的 config 生成逻辑、
 # 或新增「函数体没变但 config.json 必须重建」的字段时，手工 +1。
@@ -180,7 +180,7 @@ fi
 # ===================== lib/common.sh =====================
 # xray-hy / common helpers. Sourced by the entrypoint, never executed directly.
 
-XHY_VERSION="${XHY_VERSION:-2.1.0}"
+XHY_VERSION="${XHY_VERSION:-2.1.1}"
 # 单文件发布时由 build.sh 写入真实构建号；仓库内运行就是 dev。
 XHY_BUILD="${XHY_BUILD:-dev}"
 
@@ -4057,17 +4057,18 @@ _node_del() {
 }
 
 node_list() {
-    local f mode port uuid sec created
+    local f shown=0
     printf '%-10s %-7s %-6s %-38s %-10s %s\n' "模式" "端口" "公网" "UUID" "安全" "创建时间"
     printf '%s\n' "--------------------------------------------------------------------------------------------"
-    for f in $(client_node_files); do
+    for f in $(link_node_files); do
         [[ -f "$f" ]] || continue
-        node_load "$f"
+        share_load "$f" || continue
+        shown=1
         printf '%-10s %-7s %-6s %-38s %-10s %s\n' \
             "$MODE" "$PORT" "$([[ "$PUBLIC" == 1 ]] && echo yes || echo no)" \
             "$UUID" "${SECURITY:-none}" "${CREATED:-?}"
     done
-    (( $(node_count) > 0 )) || printf '(暂无节点)\n'
+    (( shown )) || printf '(暂无节点)\n'
 }
 
 node_rebuild_all() { config_transaction _node_rebuild_all "$@"; }
@@ -4137,15 +4138,96 @@ _link_host() {
     if [[ "$h" == *:* && "$h" != \[* ]]; then printf '[%s]' "$h"; else printf '%s' "$h"; fi
 }
 
-# 节点 env 一定有 MODE= 行；同目录的 relay.env 是中继状态文件（无 MODE），
-# 不是节点。旧版 link_all 把 *.env 全遍历，遇到 relay.env 会让 link_uri 报
-# 「未知模式」并把 xhy link --qr 整个退出码带成 1（落地机必现）。
-# v1.14.2 起统一走 nodes.sh 的 node_env_files()，避免两套过滤逻辑漂移。
-link_node_files() { client_node_files; }
+# Standalone OpenRC/systemd services are read-only sources for sharing.
+# Keep them out of client_node_files (managed firewall/ownership) and Xray snapshots.
+HY_EXTERNAL_DIR="${XHY_ETC%/*}/hysteria"
+
+external_hy_file() {
+    local file service
+    case "$1" in
+        8443) file="$HY_EXTERNAL_DIR/config.yaml"; service=hysteria ;;
+        8444) file="$HY_EXTERNAL_DIR/residential.yaml"; service=hysteria-residential ;;
+        *) return 1 ;;
+    esac
+    [[ -f "$file" && ! -L "$file" && ! -e "$XHY_ETC/native/native_$1.env" ]] || return 1
+    ! node_exists hy2 "$1" && svc_active "$service" && port_busy "$1" udp || return 1
+    grep -qx "listen: :$1" "$file" || return 1
+    printf '%s\n' "$file"
+}
+
+link_node_files() {
+    client_node_files
+    external_hy_file 8443 || :
+    external_hy_file 8444 || :
+}
+
+# Only the simple, single-line YAML layout of these services is supported.
+# Never read a password from outbounds.socks5 or trafficStats.
+hy_field() {
+    awk -v section="$2:" -v key="$3:" -v depth="${4:-2}" '
+        /^[^[:space:]#]/ { active=($1==section && NF==1) }
+        active && $1==key && match($0,/[^ ]/)==depth+1 {
+            if (NF!=2 || ++hits!=1) exit 1
+            value=$2
+        }
+        END { if (hits!=1) exit 1; print value }' "$1"
+}
+
+external_hy_password() {
+    local file="$1" kind url dir password digest expected
+    kind="$(hy_field "$file" auth type)" || return 1
+    case "$kind" in
+        password) hy_field "$file" auth password ;;
+        http)
+            # Only the original user is shareable. Match both the active local
+            # endpoint and the user digest. Never export internal route tokens.
+            url="$(hy_field "$file" auth url 4)" || return 1
+            [[ "$url" =~ ^http://127\.0\.0\.1:[0-9]+/[a-zA-Z0-9_-]+$ ]] || return 1
+            for dir in "$HY_EXTERNAL_DIR"/rtm30-*; do
+                [[ -d "$dir" && ! -L "$dir" && -s "$dir/auth-path" && -s "$dir/auth.digests" &&
+                    -s "$dir/legacy.yaml" && "${url##*/}" == "$(<"$dir/auth-path")" ]] || continue
+                password="$(hy_field "$dir/legacy.yaml" auth password)" || return 1
+                expected="$(awk 'NR==1 {print $1}' "$dir/auth.digests")"
+                digest="$(builtin printf '%s' "$password" | sha256sum | cut -d' ' -f1)" || return 1
+                [[ -n "$digest" && "$digest" == "$expected" ]] || return 1
+                builtin printf '%s' "$password"
+                return 0
+            done
+            return 1 ;;
+        *) return 1 ;;
+    esac
+}
+
+external_hy_load() {
+    local file="$1" reality="$XHY_NODES/reality_443.env"
+    node_load /dev/null
+    MODE=native; PROTO=udp; SECURITY=tls; PUBLIC=1; CREATED=external
+    if [[ "$file" == "$HY_EXTERNAL_DIR/config.yaml" ]]; then PORT=8443; else PORT=8444; fi
+    [[ -r "$reality" ]] || return 1
+    NODE_HOST="$(sed -n 's/^NODE_HOST=//p' "$reality" | tr -d '"')"
+    relay_valid_host "$NODE_HOST" || return 1
+    CERT_FILE="$(hy_field "$file" tls cert)" || return 1
+    [[ "$CERT_FILE" == "$HY_EXTERNAL_DIR/server.crt" && -s "$CERT_FILE" ]] || return 1
+    SNI="$(openssl x509 -in "$CERT_FILE" -noout -subject -nameopt RFC2253 | sed -n 's/^subject= *CN=//p')"
+    [[ "$SNI" =~ ^[A-Za-z0-9.-]+$ ]] || return 1
+    PIN_HEX="$(openssl x509 -in "$CERT_FILE" -noout -fingerprint -sha256 | sed 's/.*=//;s/://g' | tr A-F a-f)"
+    [[ "$PIN_HEX" =~ ^[a-f0-9]{64}$ ]] || return 1
+    AUTH="$(external_hy_password "$file")" || return 1
+    [[ "$AUTH" =~ ^[A-Za-z0-9._~-]+$ ]]
+}
+
+share_load() {
+    case "$1" in
+        "$HY_EXTERNAL_DIR/config.yaml"|"$HY_EXTERNAL_DIR/residential.yaml")
+            set +x
+            external_hy_load "$1" || { warn "Hy2 ${1##*/} unavailable (host, certificate or auth)"; return 1; } ;;
+        *) node_load "$1" ;;
+    esac
+}
 
 link_uri() {
     local envf="$1" host_ov="${2:-}" host="" q="" name=""
-    node_load "$envf"
+    share_load "$envf" || return 1
     # host_ov：生成 IPv6 变体链接时覆盖连接地址（不影响 vless ws 的 Host 头，
     # 那个必须保持真实域名/源地址，否则回源或伪装会错）。
     [[ -n "$host_ov" ]] && NODE_HOST="$host_ov"
@@ -4185,8 +4267,8 @@ link_uri() {
 
 link_from_env() {
     local envf="$1" uri uri6=""
-    node_load "$envf"
-    uri="$(link_uri "$envf")"
+    share_load "$envf" || return 1
+    uri="$(link_uri "$envf")" || return 1
     # IPv6 变体：仅当节点地址是 IPv4 字面量、服务器有 v6 出口、且节点确实
     # 双栈监听（DUAL_STACK=on -> bind ::）时才有意义；域名本身有 AAAA 的话
     # 同一条链接就覆盖双栈，不需要变体。
@@ -4229,12 +4311,13 @@ link_from_env() {
 }
 
 link_all() {
-    local f n=0
+    local f n=0 rc=0
     while IFS= read -r f; do
         n=$((n + 1))
-        link_from_env "$f"
+        link_from_env "$f" || rc=1
     done < <(link_node_files)
     (( n > 0 )) || warn "暂无节点，先用 xhy add 添加一个。"
+    return "$rc"
 }
 
 # 生成二维码：终端里直接给手机扫，或 --png 存成 0600 图片文件再传到手机。
@@ -4243,7 +4326,7 @@ link_qr() {
     local envf="$1" out="${2:-}" uri t fname base
     ensure_optional qrencode
     have_cmd qrencode || die "未安装 qrencode，无法生成二维码（Alpine: apk add --no-cache -X <community-mirror> libqrencode-tools）"
-    uri="$(link_uri "$envf")"
+    uri="$(link_uri "$envf")" || return 1
     if [[ -n "$out" ]]; then
         fname="$out"
         # 多节点 + --png：按 MODE_PORT 加后缀，避免互相覆盖。
@@ -4276,7 +4359,7 @@ _export_name() { printf 'xray-hy-%s-%s' "$MODE" "$PORT"; }
 # 每个节点一段 YAML（列表项）。返回 1 表示该协议 mihomo 不支持（xHTTP）。
 _clash_node() {
     local envf="$1"
-    node_load "$envf"
+    share_load "$envf" || return 1
     case "$MODE" in
         reality)
             printf -- '- name: "%s"\n' "$(_export_name)"
@@ -4319,7 +4402,7 @@ _clash_node() {
 # 每个节点一个 JSON 对象。xHTTP / sing-box 无对应传输的同样返回 1。
 _singbox_node() {
     local envf="$1"
-    node_load "$envf"
+    share_load "$envf" || return 1
     case "$MODE" in
         reality)
             printf '{\n'
@@ -4397,7 +4480,7 @@ cmd_export() {
     else
         printf '[\n' >>"$tmp"
     fi
-    for f in $(client_node_files); do
+    for f in $(link_node_files); do
         [[ -f "$f" ]] || continue
         if [[ "$fmt" == "clash" ]]; then
             if item="$(_clash_node "$f")"; then
@@ -5201,7 +5284,11 @@ update_script() {
         info "已是最新版本，但入口布局需要纠正（旧软链或非规范路径），重装到 $canonical"
     else
         newver="$(sed -n 's/^XHY_VERSION="\(.*\)"$/\1/p' "$tmp" | head -1 || true)"
-        [[ -n "$newver" ]] || newver="未知"
+        if [[ ! "$newver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || version_lt "$newver" "$XHY_VERSION"; then
+            rm -f "$tmp"
+            err "Invalid version or downgrade blocked ($XHY_VERSION -> $newver)"
+            return 1
+        fi
         info "发现新版本: $newver (build $newbuild，当前 $XHY_VERSION build $XHY_BUILD)"
         if have_cmd diff; then
             diff -u "$XHY_SELF" "$tmp" | head -40 || true
@@ -8138,7 +8225,7 @@ cmd_config_menu() {
 }
 
 cmd_link() {
-    local qr=0 png="" want="" f a n=0 cnt=0
+    local qr=0 png="" want="" f a n=0 cnt=0 rc=0
     local -a pos=()
     while (($#)); do
         a="$1"
@@ -8153,27 +8240,31 @@ cmd_link() {
     done
     LINK_QR="$qr"; LINK_QR_OUT="$png"; LINK_QR_MULTI=0
     # --uri 只出链接文本，给脚本 / 剪贴板用，不掺二维码。
-    if [[ "$want" == "--uri" ]]; then
+    if [[ "$want" == "--uri" && ${#pos[@]} == 0 ]]; then
         while IFS= read -r f; do
-            link_uri "$f"; n=1
+            link_uri "$f" || rc=1
+            n=1
         done < <(link_node_files)
         (( n == 1 )) || warn "暂无节点，先用 xhy add 添加一个。"
-        return 0
+        return "$rc"
     fi
     if (( ${#pos[@]} == 0 )); then
         # 全节点；--png 时多节点各写一份带 MODE_PORT 后缀的 PNG。
         cnt="$(link_node_files | wc -l | tr -d ' ')"
         (( cnt > 1 )) && [[ -n "$png" ]] && LINK_QR_MULTI=1
         link_all
-        return 0
+        return
     fi
     # link <mode> [port] [--qr] [--png FILE]（标志可放任意位置）
     local mode="${pos[0]}" port=""
     (( ${#pos[@]} > 1 )) && port="${pos[1]}"
     f="$(node_file "$mode" "$port")"
-    if [[ "$mode" == native ]] && valid_port "$port"; then f="$XHY_ETC/native/native_$port.env"; fi
+    if [[ "$mode" == native ]] && valid_port "$port"; then
+        f="$XHY_ETC/native/native_$port.env"
+        if [[ ! -f "$f" ]]; then f="$(external_hy_file "$port" || true)"; fi
+    fi
     [[ -f "$f" ]] || die "节点不存在: ${mode}_${port}"
-    link_from_env "$f"
+    if [[ "$want" == "--uri" ]]; then link_uri "$f"; else link_from_env "$f"; fi
 }
 
 cmd_uninstall() {
@@ -8218,7 +8309,7 @@ cmd_menu() {
     xhy_lang_banner
     while true; do
         printf '\n============ xray-hy %s ============\n' "$XHY_VERSION"
-        printf '  %s / %s / Xray %s / 节点 %s 个\n' "$XHY_DISTRO" "$XHY_INIT" "$(xray_installed_version)" "$(node_count)"
+        printf '  %s / %s / Xray %s / 节点 %s 个\n' "$XHY_DISTRO" "$XHY_INIT" "$(xray_installed_version)" "$(link_node_files | wc -l)"
         xhy_t <<'EOF'
   ---- 节点 ----
    1) 添加节点               2) 编辑节点
@@ -8238,7 +8329,7 @@ EOF
             1) cmd_add_interactive ;;
             2) node_edit ;;
             3) node_list; ask '按回车继续' '' ;;
-            4) link_all; ask '按回车继续' '' ;;
+            4) link_all || :; ask '按回车继续' '' ;;
             5) if node_pick; then
                    if confirm "确认删除节点 ${MODE}_${PORT}？恢复需 xhy rollback" "n"; then
                        node_del "$MODE" "$PORT"

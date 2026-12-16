@@ -962,17 +962,18 @@ _node_del() {
 }
 
 node_list() {
-    local f mode port uuid sec created
+    local f shown=0
     printf '%-10s %-7s %-6s %-38s %-10s %s\n' "模式" "端口" "公网" "UUID" "安全" "创建时间"
     printf '%s\n' "--------------------------------------------------------------------------------------------"
-    for f in $(client_node_files); do
+    for f in $(link_node_files); do
         [[ -f "$f" ]] || continue
-        node_load "$f"
+        share_load "$f" || continue
+        shown=1
         printf '%-10s %-7s %-6s %-38s %-10s %s\n' \
             "$MODE" "$PORT" "$([[ "$PUBLIC" == 1 ]] && echo yes || echo no)" \
             "$UUID" "${SECURITY:-none}" "${CREATED:-?}"
     done
-    (( $(node_count) > 0 )) || printf '(暂无节点)\n'
+    (( shown )) || printf '(暂无节点)\n'
 }
 
 node_rebuild_all() { config_transaction _node_rebuild_all "$@"; }

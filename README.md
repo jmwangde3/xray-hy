@@ -1,6 +1,6 @@
 # xray-hy
 
-**v2.1.0 · 中文使用说明**　[更新记录](CHANGELOG.md) · [单文件安装脚本](install.sh)
+**v2.1.1 · 中文使用说明**　[更新记录](CHANGELOG.md) · [单文件安装脚本](install.sh)
 
 新服务器按默认选项安装，会配置 **REALITY 直连、独立 Hysteria 2 和 WARP 分流**。住宅 SOCKS5 和 TikTok 中继各问一次，地址留空就跳过，日后可用 `xhy profile` 补装。公开脚本不含私人账号、固定服务器地址、RTM30 计量或外部鉴权接口。
 
@@ -68,12 +68,14 @@ xhy warp test
 xhy relay test
 ```
 
+菜单 **4** 或 `xhy link --uri` 会列出全部分享链接，`xhy link native 8443 --uri` 只输出指定的一个。已有独立服务使用 `/etc/hysteria/config.yaml` 和 `residential.yaml`、分别监听 UDP 8443 和 8444 时，脚本可只读导出。连接地址取自 REALITY 443，SNI 和指纹取自 `server.crt`。只读取入口认证，住宅上游账号不参与分享。旧版本机 HTTP 鉴权仅在路径和普通用户密码摘要都匹配时导出，无法验证会告警并跳过。该兼容逻辑不安装计量服务，不会接管外部服务或把它们加入防火墙。
+
 新机需重新导入节点。完整链接、二维码、导出文件、备份和日志里的凭证均须保密。独立 Hy2 的 URI 同时带 `insecure=1` 和 `pinSHA256`，官方客户端跳过系统证书链并单独核对指纹。请确认导入器保留指纹。若客户端忽略指纹，改用支持指纹的客户端或显式信任证书。可参考 [Hysteria 客户端 TLS](https://v2.hysteria.network/docs/advanced/Full-Client-Config/) 和 [v2.14.0 客户端实现](https://github.com/HyNetworks/hysteria/blob/app/v2.14.0/app/cmd/client.go)。
 
 ## 已有服务器、重装和补装
 
 - 已安装的机器无参数运行会进入菜单。`xhy install` 重装基础组件，**不会自动套用新机组合**。仅需升级脚本时执行下方更新命令。
-- `xhy profile` 会尝试补齐默认入口并询问缺失的上游。已有的 REALITY 443、独立 Hy2 密码、住宅参数及中继配置保留。外部服务占用 8443/8444 时会报错，不接管它们。外部服务的链接仍从原管理方式获取。
+- `xhy profile` 会尝试补齐默认入口并询问缺失的上游。已有的 REALITY 443、独立 Hy2 密码、住宅参数及中继配置保留。外部服务占用 8443/8444 时会报错，不接管它们。外部服务只参与列表与分享，不能用 `xhy del native` 删除。
 - 要更换住宅供应商，可先执行 `xhy del native 8444`。确认后会停止该服务并删除对应证书和凭证。再次运行 `xhy profile` 配置新上游并重新导入新链接。
 - 要停用 WARP 分流用 `xhy warp off`。`xhy warp del` 会删除账号、代理和本地配置。`xhy relay status` 查看中继，`xhy relay del` 移除中继。不要把共享 UUID 发到公开场合。
 - 现有节点信息不会从其他机器自动迁移。脚本不改变系统时区、swap、SSH 登录方式，也不安装流量计量服务。
@@ -117,7 +119,7 @@ xhy help
 
 ## 更新、备份与恢复
 
-旧版若仍指向 Release，首次用下面的命令切到主分支，按提示确认版本变化。更新前保留可回滚的副本。
+旧版默认查 GitHub 最新 [Release](https://github.com/jmwangde3/xray-hy/releases/latest)。如果提示的版本号低于 `xhy version`，请取消。可用下面的命令从主分支更新脚本，按提示确认跨主版本升级。v2.1.1 起会拒绝版本号更低的更新包。更新前保留可回滚的副本。
 
 ```sh
 XHY_INSTALL_URL=https://raw.githubusercontent.com/jmwangde3/xray-hy/main/install.sh xhy update script

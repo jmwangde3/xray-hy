@@ -639,7 +639,7 @@ cmd_config_menu() {
 }
 
 cmd_link() {
-    local qr=0 png="" want="" f a n=0 cnt=0
+    local qr=0 png="" want="" f a n=0 cnt=0 rc=0
     local -a pos=()
     while (($#)); do
         a="$1"
@@ -654,27 +654,31 @@ cmd_link() {
     done
     LINK_QR="$qr"; LINK_QR_OUT="$png"; LINK_QR_MULTI=0
     # --uri 只出链接文本，给脚本 / 剪贴板用，不掺二维码。
-    if [[ "$want" == "--uri" ]]; then
+    if [[ "$want" == "--uri" && ${#pos[@]} == 0 ]]; then
         while IFS= read -r f; do
-            link_uri "$f"; n=1
+            link_uri "$f" || rc=1
+            n=1
         done < <(link_node_files)
         (( n == 1 )) || warn "暂无节点，先用 xhy add 添加一个。"
-        return 0
+        return "$rc"
     fi
     if (( ${#pos[@]} == 0 )); then
         # 全节点；--png 时多节点各写一份带 MODE_PORT 后缀的 PNG。
         cnt="$(link_node_files | wc -l | tr -d ' ')"
         (( cnt > 1 )) && [[ -n "$png" ]] && LINK_QR_MULTI=1
         link_all
-        return 0
+        return
     fi
     # link <mode> [port] [--qr] [--png FILE]（标志可放任意位置）
     local mode="${pos[0]}" port=""
     (( ${#pos[@]} > 1 )) && port="${pos[1]}"
     f="$(node_file "$mode" "$port")"
-    if [[ "$mode" == native ]] && valid_port "$port"; then f="$XHY_ETC/native/native_$port.env"; fi
+    if [[ "$mode" == native ]] && valid_port "$port"; then
+        f="$XHY_ETC/native/native_$port.env"
+        if [[ ! -f "$f" ]]; then f="$(external_hy_file "$port" || true)"; fi
+    fi
     [[ -f "$f" ]] || die "节点不存在: ${mode}_${port}"
-    link_from_env "$f"
+    if [[ "$want" == "--uri" ]]; then link_uri "$f"; else link_from_env "$f"; fi
 }
 
 cmd_uninstall() {
@@ -719,7 +723,7 @@ cmd_menu() {
     xhy_lang_banner
     while true; do
         printf '\n============ xray-hy %s ============\n' "$XHY_VERSION"
-        printf '  %s / %s / Xray %s / 节点 %s 个\n' "$XHY_DISTRO" "$XHY_INIT" "$(xray_installed_version)" "$(node_count)"
+        printf '  %s / %s / Xray %s / 节点 %s 个\n' "$XHY_DISTRO" "$XHY_INIT" "$(xray_installed_version)" "$(link_node_files | wc -l)"
         xhy_t <<'EOF'
   ---- 节点 ----
    1) 添加节点               2) 编辑节点
@@ -739,7 +743,7 @@ EOF
             1) cmd_add_interactive ;;
             2) node_edit ;;
             3) node_list; ask '按回车继续' '' ;;
-            4) link_all; ask '按回车继续' '' ;;
+            4) link_all || :; ask '按回车继续' '' ;;
             5) if node_pick; then
                    if confirm "确认删除节点 ${MODE}_${PORT}？恢复需 xhy rollback" "n"; then
                        node_del "$MODE" "$PORT"

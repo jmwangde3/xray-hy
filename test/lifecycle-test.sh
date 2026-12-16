@@ -86,4 +86,7 @@ chk "repo mode migrates to single file" "update_script --yes >/dev/null 2>&1"
 chk "canonical entry is a regular file" "[[ -f '$XHY_BINDIR/xhy' && ! -L '$XHY_BINDIR/xhy' ]]"
 chk "repo dev entry untouched" "[[ \"\$(md5sum '$XHY_SCRIPT_DIR/xhy' | cut -d' ' -f1)\" == '$repo_launcher_sha' ]]"
 
+fetch() { printf 'XHY_VERSION="1.14.10"\nXHY_BUILD="abcdef123456"\n' >"$2"; }
+chk "refuse stale release even with major override" '! update_script --yes --allow-major && cmp "$XHY_BINDIR/xhy" "$XHY_SCRIPT_DIR/install.sh"'
+
 summary

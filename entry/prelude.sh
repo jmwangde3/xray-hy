@@ -144,7 +144,7 @@ fi
 # ===========================================================================
 set -Eeuo pipefail
 
-XHY_VERSION="2.1.0"
+XHY_VERSION="2.1.1"
 XHY_BUILD="__XHY_BUILD__"
 
 # relay 渲染契约版本。改了 lib/relay.sh / nodes.sh 的 config 生成逻辑、

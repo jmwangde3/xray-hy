@@ -125,4 +125,27 @@ chk "cmd_link 设置 LINK_QR_MULTI"   'grep -q "LINK_QR_MULTI" entry/main.sh'
 chk "main.sh 无重复 cmd_link 定义"  '[[ $(grep -c "^cmd_link()" entry/main.sh) -eq 1 ]]'
 chk "ensure_optional 带 community"  'grep -q "community" lib/platform.sh'
 
+echo "=== 外部 Hy2 仅用于分享 ==="
+source <(sed '/^main "\$@"$/d' entry/main.sh)
+svc_active() { return 0; }
+port_busy() { [[ "$2" == udp ]]; }
+h="$HY_EXTERNAL_DIR"; d="$h/rtm30-fixture"
+mkdir -p "$d"
+openssl req -x509 -nodes -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -keyout "$h/test.key" -out "$h/server.crt" -subj "/CN=test.example" -days 1 >/dev/null 2>&1 || exit 1
+printf 'listen: :8443\ntls:\n  cert: %s/server.crt\nauth:\n  type: http\n  http:\n    url: http://127.0.0.1:9999/test\n' "$h" >"$h/config.yaml"
+printf 'test\n' >"$d/auth-path"
+printf 'auth:\n  type: password\n  password: main-test\n' >"$d/legacy.yaml"
+printf main-test | sha256sum >"$d/auth.digests"
+printf 'listen: :8444\ntls:\n  cert: %s/server.crt\nauth:\n  type: password\n  password: home-test\noutbounds:\n  - name: residential\n    socks5:\n      password: hidden-upstream\n' "$h" >"$h/residential.yaml"
+out="$(cmd_link --uri)"
+chk "both external URIs, no upstream credential" '[[ "$out" == *"main-test@node.example.com:8443"* && "$out" == *"home-test@node.example.com:8444"* && "$out" != *hidden-upstream* ]]'
+chk "menu includes both Hy2 nodes" '[[ "$(link_all | grep -c "hysteria2://")" == 2 ]]'
+chk "single native URI" '[[ "$(cmd_link native 8444 --uri)" == hysteria2://home-test@* && "$(cmd_link native 8444 --uri | wc -l)" == 1 ]]'
+chk "no managed UDP ports or native records" '[[ -z "$(firewall_udp_ports)" && "$(node_count)" == 2 && ! -e "$XHY_ETC/native" ]]'
+chk "client export and list" '[[ "$(cmd_export clash | grep -c "type: hysteria2")" == 2 && "$(node_list | grep -c external)" == 2 ]]'
+printf 'bad-hash\n' >"$d/auth.digests"
+chk "wrong user digest blocks 8443" '! cmd_link native 8443 --uri'
+sed -i '/^  password:/d' "$h/residential.yaml"
+chk "no fallback to outbound password" '! cmd_link native 8444 --uri'
 summary

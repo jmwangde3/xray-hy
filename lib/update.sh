@@ -112,7 +112,11 @@ update_script() {
         info "已是最新版本，但入口布局需要纠正（旧软链或非规范路径），重装到 $canonical"
     else
         newver="$(sed -n 's/^XHY_VERSION="\(.*\)"$/\1/p' "$tmp" | head -1 || true)"
-        [[ -n "$newver" ]] || newver="未知"
+        if [[ ! "$newver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || version_lt "$newver" "$XHY_VERSION"; then
+            rm -f "$tmp"
+            err "Invalid version or downgrade blocked ($XHY_VERSION -> $newver)"
+            return 1
+        fi
         info "发现新版本: $newver (build $newbuild，当前 $XHY_VERSION build $XHY_BUILD)"
         if have_cmd diff; then
             diff -u "$XHY_SELF" "$tmp" | head -40 || true
